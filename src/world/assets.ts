@@ -1,5 +1,6 @@
-import * as THREE from 'three';
-import { HDRLoader } from 'three/examples/jsm/loaders/HDRLoader.js';
+import * as THREE from 'three/webgpu';
+import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
 /** Set de maps PBR scannées (Poly Haven CC0) : albédo, normal GL, ARM. */
 export interface PBRSet {
@@ -11,40 +12,47 @@ export interface PBRSet {
 export interface GameAssets {
   floor: PBRSet;
   wall: PBRSet;
-  wood: PBRSet;
-  rustyMetal: PBRSet;
   gunMetal: PBRSet;
   hdri: THREE.Texture;
+  /** Prototypes de modèles glTF (clonés par le niveau). */
+  models: Record<string, THREE.Group>;
 }
 
 interface TextureDef {
-  key: keyof Omit<GameAssets, 'hdri'>;
+  key: 'floor' | 'wall' | 'gunMetal';
   id: string;
   repeat: [number, number];
 }
 
 /**
- * Assets du jeu. Les repeats sont réglés par matériau :
+ * Textures du jeu. Les repeats sont réglés par matériau :
  * - floor : tuile de 2 m sur un plan de 80 m → repeat 40
  * - wall  : repeat 1, la densité est gérée par boxUV() sur la géométrie
- * - wood  : caisses de ~1,6 m → repeat 0.9
- * - rustyMetal : fûts (circonférence ~2,2 m, hauteur 1 m)
  * - gunMetal : viewmodel, petites surfaces → repeat 3
  */
 const TEXTURE_DEFS: TextureDef[] = [
   { key: 'floor', id: 'concrete_floor_worn_001', repeat: [40, 40] },
   { key: 'wall', id: 'concrete_wall_005', repeat: [1, 1] },
-  { key: 'wood', id: 'wood_planks', repeat: [0.9, 0.9] },
-  { key: 'rustyMetal', id: 'rusty_metal_02', repeat: [1.1, 0.5] },
   { key: 'gunMetal', id: 'metal_plate_02', repeat: [3, 3] },
+];
+
+/** Modèles glTF scannés (Poly Haven CC0, 1K). */
+const MODEL_IDS = [
+  'wooden_crate_01',
+  'old_military_crate',
+  'Barrel_01',
+  'ammo_box',
+  'concrete_road_barrier',
+  'metal_jerrycan',
+  'plastic_crate_01',
 ];
 
 const HDRI_URL = '/assets/hdri/kloofendal_48d_partly_cloudy_puresky_1k.hdr';
 const MAX_ANISOTROPY = 8;
 
 /**
- * Charge tous les assets du jeu (textures PBR + HDRI) avec une barre de
- * progression. À appeler avant de construire la Game.
+ * Charge tous les assets du jeu (textures PBR, HDRI, modèles glTF) avec
+ * une progression. À appeler avant de construire la Game.
  */
 export async function loadAssets(onProgress?: (ratio: number) => void): Promise<GameAssets> {
   const manager = new THREE.LoadingManager();
@@ -54,6 +62,7 @@ export async function loadAssets(onProgress?: (ratio: number) => void): Promise<
 
   const texLoader = new THREE.TextureLoader(manager);
   const hdrLoader = new HDRLoader(manager);
+  const gltfLoader = new GLTFLoader(manager);
 
   const loadTexture = (
     url: string,
@@ -77,8 +86,9 @@ export async function loadAssets(onProgress?: (ratio: number) => void): Promise<
     });
 
   const sets: Partial<Record<TextureDef['key'], PBRSet>> = {};
+  const models: Record<string, THREE.Group> = {};
 
-  const jobs = TEXTURE_DEFS.map(async (def) => {
+  const textureJobs = TEXTURE_DEFS.map(async (def) => {
     const dir = `/assets/textures/${def.id}`;
     const [map, normalMap, armMap] = await Promise.all([
       loadTexture(`${dir}/diff.jpg`, true, def.repeat),
@@ -100,15 +110,37 @@ export async function loadAssets(onProgress?: (ratio: number) => void): Promise<
     );
   });
 
-  const [, hdri] = await Promise.all([Promise.all(jobs), hdriPromise]);
+  const modelJobs = MODEL_IDS.map(async (id) => {
+    const gltf = await gltfLoader.loadAsync(`/assets/models/${id}/${id}_1k.gltf`);
+    const model = gltf.scene;
+    model.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const mat of materials) {
+        const std = mat as THREE.MeshStandardMaterial;
+        for (const slot of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap'] as const) {
+          const tex = std[slot];
+          if (tex) tex.anisotropy = MAX_ANISOTROPY;
+        }
+      }
+    });
+    models[id] = model;
+  });
+
+  const [, hdri] = await Promise.all([
+    Promise.all([...textureJobs, ...modelJobs]),
+    hdriPromise,
+  ]);
 
   return {
     floor: sets.floor!,
     wall: sets.wall!,
-    wood: sets.wood!,
-    rustyMetal: sets.rustyMetal!,
     gunMetal: sets.gunMetal!,
     hdri,
+    models,
   };
 }
 

@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { sparkTexture } from '../world/textures';
 
 interface Particle {
@@ -11,10 +11,16 @@ interface Particle {
   b: number;
 }
 
+const ZERO_MATRIX = new THREE.Matrix4().makeScale(0, 0, 0);
+
 /**
  * Effets visuels poolés (aucune allocation en cours de partie) :
  * traceurs de balles, étincelles d'impact, décals de trous,
  * explosions de drones (particules + onde de choc).
+ *
+ * Note WebGPU : le WebGPURenderer rend les primitives Points en 1 pixel
+ * quel que soit le backend — les particules utilisent donc un
+ * InstancedMesh de quads billboardés face à la caméra.
  */
 export class Effects {
   readonly group = new THREE.Group();
@@ -24,20 +30,24 @@ export class Effects {
 
   private readonly MAX_PARTICLES = 400;
   private readonly particles: Particle[] = [];
-  private readonly points: THREE.Points;
-  private readonly positions: Float32Array;
-  private readonly colors: Float32Array;
+  private readonly particleMesh: THREE.InstancedMesh;
+  private readonly dummy = new THREE.Object3D();
+  private readonly tmpColor = new THREE.Color();
 
   private readonly decals: { mesh: THREE.Mesh; life: number }[] = [];
   private decalIndex = 0;
 
   private readonly rings: { mesh: THREE.Mesh; life: number }[] = [];
 
-  constructor(scene: THREE.Scene) {
+  constructor(
+    scene: THREE.Scene,
+    private readonly camera: THREE.Camera,
+  ) {
     // --- Pool de traceurs ---
     for (let i = 0; i < 16; i++) {
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
+      geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(4), 2));
       const mat = new THREE.LineBasicMaterial({
         color: 0xffe9a8,
         transparent: true,
@@ -51,24 +61,7 @@ export class Effects {
       this.tracers.push({ line, life: 0 });
     }
 
-    // --- Pool de particules (un seul Points) ---
-    this.positions = new Float32Array(this.MAX_PARTICLES * 3);
-    this.colors = new Float32Array(this.MAX_PARTICLES * 3);
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(this.positions, 3));
-    geo.setAttribute('color', new THREE.BufferAttribute(this.colors, 3));
-    const mat = new THREE.PointsMaterial({
-      size: 0.05,
-      map: sparkTexture(),
-      vertexColors: true,
-      transparent: true,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      sizeAttenuation: true,
-    });
-    this.points = new THREE.Points(geo, mat);
-    this.points.frustumCulled = false;
-    this.group.add(this.points);
+    // --- Pool de particules : quads instanciés billboardés ---
     for (let i = 0; i < this.MAX_PARTICLES; i++) {
       this.particles.push({
         pos: new THREE.Vector3(0, -999, 0),
@@ -79,8 +72,28 @@ export class Effects {
         g: 1,
         b: 1,
       });
-      this.positions[i * 3 + 1] = -999;
     }
+
+    const particleGeo = new THREE.PlaneGeometry(1, 1);
+    const particleMat = new THREE.MeshBasicMaterial({
+      map: sparkTexture(),
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.particleMesh = new THREE.InstancedMesh(
+      particleGeo,
+      particleMat,
+      this.MAX_PARTICLES,
+    );
+    this.particleMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.particleMesh.frustumCulled = false;
+    for (let i = 0; i < this.MAX_PARTICLES; i++) {
+      this.particleMesh.setMatrixAt(i, ZERO_MATRIX);
+      this.particleMesh.setColorAt(i, this.tmpColor.setRGB(0, 0, 0));
+    }
+    this.group.add(this.particleMesh);
 
     // --- Pool de décals ---
     const decalGeo = new THREE.CircleGeometry(0.04, 10);
@@ -189,29 +202,29 @@ export class Effects {
       }
     }
 
-    // Particules
+    // Particules (quads billboardés face caméra)
     for (let i = 0; i < this.particles.length; i++) {
       const p = this.particles[i];
       if (p.life > 0) {
         p.life -= dt;
         p.vel.y -= 9.8 * dt;
         p.pos.addScaledVector(p.vel, dt);
+
         const k = Math.max(p.life / p.maxLife, 0);
-        this.positions[i * 3] = p.pos.x;
-        this.positions[i * 3 + 1] = p.pos.y;
-        this.positions[i * 3 + 2] = p.pos.z;
-        this.colors[i * 3] = p.r * k;
-        this.colors[i * 3 + 1] = p.g * k;
-        this.colors[i * 3 + 2] = p.b * k;
+        const size = 0.07 * (0.4 + k * 0.6);
+
+        this.dummy.position.copy(p.pos);
+        this.dummy.quaternion.copy(this.camera.quaternion);
+        this.dummy.scale.set(size, size, size);
+        this.dummy.updateMatrix();
+        this.particleMesh.setMatrixAt(i, this.dummy.matrix);
+        this.particleMesh.setColorAt(i, this.tmpColor.setRGB(p.r * k, p.g * k, p.b * k));
       } else {
-        this.positions[i * 3 + 1] = -999;
-        this.colors[i * 3] = 0;
-        this.colors[i * 3 + 1] = 0;
-        this.colors[i * 3 + 2] = 0;
+        this.particleMesh.setMatrixAt(i, ZERO_MATRIX);
       }
     }
-    (this.points.geometry.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
-    (this.points.geometry.getAttribute('color') as THREE.BufferAttribute).needsUpdate = true;
+    this.particleMesh.instanceMatrix.needsUpdate = true;
+    if (this.particleMesh.instanceColor) this.particleMesh.instanceColor.needsUpdate = true;
 
     // Décals
     for (const d of this.decals) {

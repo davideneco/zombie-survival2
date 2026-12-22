@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { Effects } from '../weapon/Effects';
 import { AudioEngine } from '../audio/AudioEngine';
 

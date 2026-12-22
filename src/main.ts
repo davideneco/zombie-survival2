@@ -9,15 +9,22 @@ async function boot(): Promise<void> {
   const overlayText = document.getElementById('overlay-text');
   const button = document.getElementById('overlay-button') as HTMLButtonElement | null;
 
-  // Charge les assets PBR + HDRI avant de construire le jeu
-  const assets = await loadAssets((ratio) => {
-    if (overlayText) {
-      overlayText.textContent = `Chargement des assets PBR… ${Math.round(ratio * 100)} %`;
-    }
-  });
+  try {
+    // Charge les assets (textures PBR, HDRI, modèles) avant de construire le jeu
+    const assets = await loadAssets((ratio) => {
+      if (overlayText) {
+        overlayText.textContent = `Chargement des assets… ${Math.round(ratio * 100)} %`;
+      }
+    });
 
-  if (button) button.disabled = false;
-  new Game(canvas, assets);
+    await Game.create(canvas, assets);
+    if (button) button.disabled = false;
+  } catch (err) {
+    console.error(err);
+    if (overlayText) {
+      overlayText.textContent = `Erreur de chargement : ${(err as Error).message}`;
+    }
+  }
 }
 
 void boot();

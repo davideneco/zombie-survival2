@@ -1,5 +1,4 @@
-import * as THREE from 'three';
-import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import * as THREE from 'three/webgpu';
 import { GameAssets, pbrMaterial } from './assets';
 import { boxUV, ensureUV1 } from './geometry';
 
@@ -10,11 +9,15 @@ interface AddBoxOptions {
 }
 
 /**
- * Niveau jouable : arène industrielle avec matériaux PBR scannés
- * (Poly Haven CC0), éclairée par un HDRI réel (fourni via
- * scene.environment) + un soleil à ombres douces.
- * Expose les colliders (Box3) pour le joueur et les meshes "shootables"
- * pour le raycast des tirs.
+ * Niveau jouable : arène industrielle. L'architecture (murs, sol,
+ * plateforme, piliers) utilise des boxes avec matériaux PBR scannés ;
+ * les props (caisses, fûts, barrières, jerrycans) sont de vrais modèles
+ * glTF scannés (Poly Haven CC0), clonés, normalisés à l'échelle et
+ * dotés de colliders AABB.
+ *
+ * Éclairé par un HDRI réel (scene.environment) + un soleil à ombres
+ * douces. Expose les colliders (Box3) pour le joueur et les meshes
+ * "shootables" pour le raycast des tirs.
  */
 export class Level {
   readonly group = new THREE.Group();
@@ -23,18 +26,13 @@ export class Level {
 
   private readonly floorMat: THREE.MeshStandardMaterial;
   private readonly wallMat: THREE.MeshStandardMaterial;
-  private readonly woodMat: THREE.MeshStandardMaterial;
-  private readonly metalMat: THREE.MeshStandardMaterial;
 
-  constructor(scene: THREE.Scene, assets: GameAssets) {
+  constructor(
+    scene: THREE.Scene,
+    private readonly assets: GameAssets,
+  ) {
     this.floorMat = pbrMaterial(assets.floor, { normalScale: 1.0, aoIntensity: 0.9 });
     this.wallMat = pbrMaterial(assets.wall, { normalScale: 1.0, aoIntensity: 0.8 });
-    this.woodMat = pbrMaterial(assets.wood, { normalScale: 1.1, aoIntensity: 0.8 });
-    this.metalMat = pbrMaterial(assets.rustyMetal, {
-      normalScale: 1.0,
-      aoIntensity: 0.7,
-      envMapIntensity: 1.1,
-    });
 
     this.buildGround();
     this.buildWalls();
@@ -70,17 +68,47 @@ export class Level {
     return mesh;
   }
 
-  /** Caisse en bois aux arêtes biseautées (accroche la lumière, moins "cubique"). */
-  private addCrate(x: number, z: number, s: number, y = 0): void {
-    const geo = new RoundedBoxGeometry(s, s, s, 2, 0.05);
-    ensureUV1(geo);
-    const mesh = new THREE.Mesh(geo, this.woodMat);
-    mesh.position.set(x, y + s / 2, z);
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    this.group.add(mesh);
-    this.colliders.push(new THREE.Box3().setFromObject(mesh));
-    this.shootables.push(mesh);
+  /**
+   * Place un clone d'un modèle scanné : normalisé pour que sa plus grande
+   * dimension fasse `targetSize` mètres, base posée à `y`, centré en
+   * (x, z), avec collider AABB et meshes shootables.
+   */
+  private placeModel(
+    key: string,
+    x: number,
+    z: number,
+    targetSize: number,
+    y = 0,
+    rotY = 0,
+  ): void {
+    const proto = this.assets.models[key];
+    if (!proto) {
+      console.warn(`[Level] Modèle inconnu : ${key}`);
+      return;
+    }
+
+    const model = proto.clone(true);
+
+    // Normalisation d'échelle sur la plus grande dimension
+    const box = new THREE.Box3().setFromObject(model);
+    const size = box.getSize(new THREE.Vector3());
+    const maxDim = Math.max(size.x, size.y, size.z) || 1;
+    model.scale.setScalar(targetSize / maxDim);
+    model.rotation.y = rotY;
+    model.updateMatrixWorld(true);
+
+    // Centrage en (x, z) et pose de la base à y
+    const scaled = new THREE.Box3().setFromObject(model);
+    const center = scaled.getCenter(new THREE.Vector3());
+    model.position.set(x - center.x, y - scaled.min.y, z - center.z);
+    model.updateMatrixWorld(true);
+
+    model.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) this.shootables.push(obj);
+    });
+
+    this.group.add(model);
+    this.colliders.push(new THREE.Box3().setFromObject(model));
   }
 
   private buildGround(): void {
@@ -104,26 +132,41 @@ export class Level {
   }
 
   private buildProps(): void {
-    // Caisses en bois (couverture), certaines empilées
-    const crate = (x: number, z: number, s: number, y = 0): void => this.addCrate(x, z, s, y);
-    crate(-6, -2, 1.6);
-    crate(-6, -3.7, 1.6);
-    crate(-4.3, -2, 1.6);
-    crate(-6, -2, 1.2, 1.6);
-    crate(6, 2, 1.8);
-    crate(7.9, 2, 1.8);
-    crate(6, 3.9, 1.8);
-    crate(6, 2, 1.4, 1.8);
-    crate(-10, 8, 1.5);
-    crate(11, -9, 1.5);
-    crate(12.4, -9, 1.5);
+    // --- Cover en caisses (modèles scannés) ---
+    this.placeModel('wooden_crate_01', -6, -2, 1.3, 0, 0.3);
+    this.placeModel('wooden_crate_01', -6, -3.6, 1.3, 0, -0.2);
+    this.placeModel('old_military_crate', -4.2, -2, 1.5, 0, 0.15);
+    this.placeModel('ammo_box', -6, -2, 0.6, 1.15, 0.5);
 
-    // Plateforme centrale surélevée (franchissable en sautant)
+    this.placeModel('old_military_crate', 6, 2, 1.6, 0, -0.4);
+    this.placeModel('wooden_crate_01', 7.8, 2, 1.3, 0, 0.25);
+    this.placeModel('plastic_crate_01', 6, 3.8, 1.1, 0, 0.1);
+    this.placeModel('ammo_box', 6, 2, 0.6, 1.45, 0.9);
+
+    this.placeModel('wooden_crate_01', -10, 8, 1.4, 0, 0.6);
+    this.placeModel('old_military_crate', 11, -9, 1.5, 0, 0.2);
+    this.placeModel('plastic_crate_01', 12.3, -9, 1.1, 0, -0.3);
+
+    // --- Fûts et jerrycans ---
+    this.placeModel('Barrel_01', -9, 5, 1.1, 0, 0);
+    this.placeModel('Barrel_01', -8.1, 5.7, 1.1, 0, 1.2);
+    this.placeModel('Barrel_01', 9, -5, 1.1, 0, 2.1);
+    this.placeModel('Barrel_01', 12, 8, 1.1, 0, 0.7);
+    this.placeModel('Barrel_01', -12, -8, 1.1, 0, 1.9);
+    this.placeModel('metal_jerrycan', 3, 9, 0.55, 0, 0.4);
+    this.placeModel('metal_jerrycan', -3.5, 6, 0.55, 0, 2.4);
+
+    // --- Barrières béton (cover bas) ---
+    this.placeModel('concrete_road_barrier', 0, 4, 2.2, 0, 0);
+    this.placeModel('concrete_road_barrier', -3, -8, 2.2, 0, Math.PI / 2);
+    this.placeModel('concrete_road_barrier', 8, -2, 2.2, 0, Math.PI / 2);
+
+    // --- Plateforme centrale surélevée (franchissable en sautant) ---
     this.addBox(5, 0.6, 5, 0, 0, -6, this.wallMat);
-    crate(0, -6, 1.4, 0.6);
-    crate(1.6, -6, 1.4, 0.6);
+    this.placeModel('old_military_crate', 0, -6, 1.4, 0.6, 0.3);
+    this.placeModel('wooden_crate_01', 1.7, -6, 1.2, 0.6, -0.2);
 
-    // Piliers
+    // --- Piliers ---
     for (const [px, pz] of [
       [-10, -10],
       [10, -10],
@@ -132,35 +175,11 @@ export class Level {
     ] as [number, number][]) {
       this.addBox(1, 5, 1, px, 0, pz, this.wallMat);
     }
-
-    // Fûts métalliques rouillés
-    const barrel = (x: number, z: number): void => {
-      const geo = new THREE.CylinderGeometry(0.35, 0.35, 1, 24);
-      ensureUV1(geo);
-      const mesh = new THREE.Mesh(geo, this.metalMat);
-      mesh.position.set(x, 0.5, z);
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      this.group.add(mesh);
-      this.shootables.push(mesh);
-      this.colliders.push(
-        new THREE.Box3(
-          new THREE.Vector3(x - 0.35, 0, z - 0.35),
-          new THREE.Vector3(x + 0.35, 1, z + 0.35),
-        ),
-      );
-    };
-    barrel(-9, 5);
-    barrel(-8.2, 5.6);
-    barrel(9, -5);
-    barrel(12, 8);
-    barrel(-12, -8);
-    barrel(3, 9);
   }
 
   private buildLights(scene: THREE.Scene): void {
     // Soleil : ombres portées. L'ambiance/réflexions viennent du HDRI.
-    const sun = new THREE.DirectionalLight(0xfff1dd, 2.6);
+    const sun = new THREE.DirectionalLight(0xfff1dd, 2.3);
     sun.position.set(18, 26, 12);
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);

@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { Input } from '../core/Input';
 import { Player } from '../player/Player';
 import { Level } from '../world/Level';
@@ -63,17 +63,17 @@ export class Weapon {
     // Métal de l'arme : maps PBR scannées (albédo + normal + ARM)
     const gun = this.assets.gunMetal;
     const metal = new THREE.MeshStandardMaterial({
-      color: 0x8f959e,
+      color: 0xa8aeb8,
       map: gun.map,
       normalMap: gun.normalMap,
       roughnessMap: gun.armMap,
       metalnessMap: gun.armMap,
       roughness: 1,
       metalness: 1,
-      envMapIntensity: 1.1,
+      envMapIntensity: 1.4,
     });
     const polymer = new THREE.MeshStandardMaterial({
-      color: 0x1b1d21,
+      color: 0x26292e,
       metalness: 0.2,
       roughness: 0.6,
       envMapIntensity: 0.8,

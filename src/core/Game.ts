@@ -1,11 +1,6 @@
-import * as THREE from 'three';
-import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
-import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
-import { SMAAPass } from 'three/examples/jsm/postprocessing/SMAAPass.js';
+import * as THREE from 'three/webgpu';
 import { Input } from './Input';
+import { PostFX } from './PostFX';
 import { Level } from '../world/Level';
 import { Player } from '../player/Player';
 import { Weapon } from '../weapon/Weapon';
@@ -19,43 +14,16 @@ type GameState = 'menu' | 'playing' | 'paused' | 'ended';
 
 const ROUND_DURATION = 60;
 
-/** Vignette cinématographique légère (appliquée après le tone mapping). */
-const VignetteShader = {
-  uniforms: {
-    tDiffuse: { value: null },
-    strength: { value: 0.32 },
-  },
-  vertexShader: /* glsl */ `
-    varying vec2 vUv;
-    void main() {
-      vUv = uv;
-      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-    }
-  `,
-  fragmentShader: /* glsl */ `
-    uniform sampler2D tDiffuse;
-    uniform float strength;
-    varying vec2 vUv;
-    void main() {
-      vec4 texel = texture2D(tDiffuse, vUv);
-      vec2 centered = vUv - vec2(0.5);
-      float vig = clamp(1.0 - dot(centered, centered) * strength * 4.0, 0.0, 1.0);
-      gl_FragColor = vec4(texel.rgb * vig, texel.a);
-    }
-  `,
-};
-
 /**
- * Orchestrateur de la démo : renderer (PBR, ombres PCF douces, tone mapping
- * ACES), éclairage HDRI, post-processing (bloom, vignette, SMAA) et boucle
- * de jeu à états (menu / playing / paused / ended).
+ * Orchestrateur de la démo : WebGPURenderer (fallback WebGL2 automatique),
+ * éclairage HDRI, post-processing TSL (GTAO, bloom, vignette, MSAA) et
+ * boucle de jeu à états (menu / playing / paused / ended).
  */
 export class Game {
-  private readonly renderer: THREE.WebGLRenderer;
   private readonly scene = new THREE.Scene();
   private readonly camera: THREE.PerspectiveCamera;
-  private readonly clock = new THREE.Clock();
-  private readonly composer: EffectComposer;
+  private readonly timer = new THREE.Timer();
+  private readonly postfx: PostFX;
 
   private readonly input: Input;
   private readonly level: Level;
@@ -71,26 +39,43 @@ export class Game {
   private timeLeft = ROUND_DURATION;
   private elapsed = 0;
 
-  constructor(
-    private readonly canvas: HTMLCanvasElement,
-    assets: GameAssets,
-  ) {
-    this.renderer = new THREE.WebGLRenderer({
+  /**
+   * Factory async : crée le WebGPURenderer (qui bascule automatiquement
+   * sur WebGL2 si WebGPU n'est pas disponible), l'initialise, puis
+   * construit le jeu.
+   */
+  static async create(canvas: HTMLCanvasElement, assets: GameAssets): Promise<Game> {
+    const renderer = new THREE.WebGPURenderer({
       canvas,
       antialias: true,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
-    this.renderer.setSize(window.innerWidth, window.innerHeight);
-    this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.0;
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 0.95;
 
-    // HDRI réel : ciel visible + éclairage/réflexions PBR de la scène
-    this.scene.background = assets.hdri;
+    await renderer.init();
+
+    const isWebGPU = (renderer.backend as { isWebGPUBackend?: boolean }).isWebGPUBackend;
+    console.info(`[FPS] Backend de rendu : ${isWebGPU ? 'WebGPU' : 'WebGL2 (fallback)'}`);
+
+    return new Game(canvas, renderer, assets);
+  }
+
+  private constructor(
+    private readonly canvas: HTMLCanvasElement,
+    private readonly renderer: THREE.WebGPURenderer,
+    assets: GameAssets,
+  ) {
+    // HDRI réel : ciel visible + environnement PBR. Le node system du
+    // WebGPURenderer applique le PMREM automatiquement (pmremTexture) —
+    // ne PAS pré-filtrer soi-même, sinon double PMREM = environnement noir.
     this.scene.environment = assets.hdri;
-    this.scene.environmentIntensity = 0.85;
+    this.scene.background = assets.hdri;
+    this.scene.environmentIntensity = 1.0;
     this.scene.fog = new THREE.Fog(0xa9b8c6, 55, 120);
 
     this.camera = new THREE.PerspectiveCamera(
@@ -101,9 +86,15 @@ export class Game {
     );
     this.scene.add(this.camera);
 
+    // Lumière de remplissage du viewmodel : portée courte (~3 m) pour
+    // n éclairir que l'arme proche de la caméra, pas le niveau.
+    const viewmodelFill = new THREE.PointLight(0xfff4e6, 2.5, 3, 2);
+    viewmodelFill.position.set(0.25, 0.15, 0.3);
+    this.camera.add(viewmodelFill);
+
     this.input = new Input(canvas);
     this.level = new Level(this.scene, assets);
-    this.effects = new Effects(this.scene);
+    this.effects = new Effects(this.scene, this.camera);
     this.targets = new Targets(this.scene, this.effects, this.audio, (pts) =>
       this.addScore(pts),
     );
@@ -120,23 +111,10 @@ export class Game {
       assets,
     );
 
-    // --- Post-processing ---
-    // RenderPass rend en linéaire HDR dans une target ; OutputPass applique
-    // le tone mapping ACES + la conversion sRGB en fin de chaîne.
-    this.composer = new EffectComposer(this.renderer);
-    this.composer.addPass(new RenderPass(this.scene, this.camera));
-    this.composer.addPass(
-      new UnrealBloomPass(
-        new THREE.Vector2(window.innerWidth, window.innerHeight),
-        0.25, // strength — subtil, pour les émissifs et reflets du soleil
-        0.5, // radius
-        0.9, // threshold (espace linéaire HDR)
-      ),
-    );
-    this.composer.addPass(new OutputPass());
-    this.composer.addPass(new ShaderPass(VignetteShader));
-    this.composer.addPass(new SMAAPass());
-    this.composer.setSize(window.innerWidth, window.innerHeight);
+    // Post-processing TSL : GTAO + bloom + vignette + MSAA
+    this.postfx = new PostFX(this.renderer, this.scene, this.camera);
+
+    this.timer.connect(document);
 
     this.input.onLockChange = (locked) => this.handleLockChange(locked);
     this.input.onLockError = () => this.handleLockError();
@@ -149,7 +127,7 @@ export class Game {
 
     this.hud.showOverlay(
       'FPS PHOTORÉALISTE',
-      'Three.js + TypeScript · PBR scanné, HDRI, bloom, SMAA — assets Poly Haven (CC0)',
+      'WebGPU · GTAO · PBR scanné · HDRI · modèles Poly Haven (CC0)',
       'CLIQUE POUR JOUER',
     );
     this.hud.setScore(0);
@@ -159,7 +137,8 @@ export class Game {
   }
 
   private loop(): void {
-    const dt = Math.min(this.clock.getDelta(), 0.05);
+    this.timer.update();
+    const dt = Math.min(this.timer.getDelta(), 0.05);
     this.elapsed += dt;
 
     if (this.state === 'playing') {
@@ -178,7 +157,7 @@ export class Game {
     this.weapon.group.visible = this.state === 'playing' || this.state === 'paused';
     this.targets.update(dt, this.elapsed);
     this.effects.update(dt);
-    this.composer.render(dt);
+    this.postfx.render();
   }
 
   private handleLockChange(locked: boolean): void {
@@ -244,6 +223,5 @@ export class Game {
     this.camera.aspect = window.innerWidth / window.innerHeight;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(window.innerWidth, window.innerHeight);
-    this.composer.setSize(window.innerWidth, window.innerHeight);
   }
 }

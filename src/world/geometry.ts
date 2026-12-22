@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 
 /** Copie l'UV principal dans uv1 (canal requis par aoMap). */
 export function ensureUV1(geo: THREE.BufferGeometry): void {
