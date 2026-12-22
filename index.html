@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>FPS Photoréaliste — Three.js</title>
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="game-canvas"></canvas>
+
+      <div id="hud" class="hidden">
+        <div id="crosshair">
+          <span class="ch ch-t"></span>
+          <span class="ch ch-b"></span>
+          <span class="ch ch-l"></span>
+          <span class="ch ch-r"></span>
+          <span id="ch-dot"></span>
+        </div>
+        <div id="hitmarker">✕</div>
+        <div id="stats">
+          <div id="score">SCORE 0</div>
+        </div>
+        <div id="timer">60</div>
+        <div id="ammo">
+          <span id="ammo-mag">30</span><span id="ammo-sep"> / </span><span id="ammo-reserve">180</span>
+        </div>
+        <div id="reload-indicator" class="hidden">RECHARGEMENT…</div>
+      </div>
+
+      <div id="overlay">
+        <div id="overlay-panel">
+          <h1 id="overlay-title">FPS PHOTORÉALISTE</h1>
+          <p id="overlay-text">Démo technique</p>
+          <div id="overlay-controls">
+            <div><b>ZQSD / WASD</b> — se déplacer · <b>Souris</b> — viser · <b>Clic gauche</b> — tirer</div>
+            <div><b>Clic droit</b> — visée (ADS) · <b>R</b> — recharger · <b>Shift</b> — sprinter · <b>Espace</b> — sauter · <b>Échap</b> — pause</div>
+            <div>Détruisez un maximum de drones en 60 secondes !</div>
+          </div>
+          <button id="overlay-button">CLIQUE POUR JOUER</button>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

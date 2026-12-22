@@ -1,0 +1,70 @@
+export class Input {
+  readonly keys = new Set<string>();
+  mouseDown = false;
+  rightDown = false;
+  locked = false;
+
+  onLockChange: (locked: boolean) => void = () => {};
+  onLockError: () => void = () => {};
+
+  private dx = 0;
+  private dy = 0;
+
+  constructor(private readonly canvas: HTMLCanvasElement) {
+    window.addEventListener('keydown', (e) => {
+      this.keys.add(e.code);
+      if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
+        e.preventDefault();
+      }
+    });
+    window.addEventListener('keyup', (e) => this.keys.delete(e.code));
+    window.addEventListener('blur', () => {
+      this.keys.clear();
+      this.mouseDown = false;
+      this.rightDown = false;
+    });
+
+    document.addEventListener('mousemove', (e) => {
+      if (!this.locked) return;
+      this.dx += e.movementX;
+      this.dy += e.movementY;
+    });
+    document.addEventListener('mousedown', (e) => {
+      if (!this.locked) return;
+      if (e.button === 0) this.mouseDown = true;
+      if (e.button === 2) this.rightDown = true;
+    });
+    document.addEventListener('mouseup', (e) => {
+      if (e.button === 0) this.mouseDown = false;
+      if (e.button === 2) this.rightDown = false;
+    });
+    document.addEventListener('contextmenu', (e) => e.preventDefault());
+
+    document.addEventListener('pointerlockchange', () => {
+      this.locked = document.pointerLockElement === this.canvas;
+      if (!this.locked) {
+        this.mouseDown = false;
+        this.rightDown = false;
+        this.keys.clear();
+      }
+      this.onLockChange(this.locked);
+    });
+    document.addEventListener('pointerlockerror', () => this.onLockError());
+  }
+
+  consumeMouseDelta(): { x: number; y: number } {
+    const d = { x: this.dx, y: this.dy };
+    this.dx = 0;
+    this.dy = 0;
+    return d;
+  }
+
+  requestLock(): void {
+    try {
+      const result = this.canvas.requestPointerLock() as unknown;
+      if (result instanceof Promise) result.catch(() => this.onLockError());
+    } catch {
+      this.onLockError();
+    }
+  }
+}
