@@ -85,7 +85,8 @@ src/
 │   ├── assets.ts      # chargement textures PBR + HDRI + modèles, préparation
 │   │                  #   matériaux (ombres, anisotropie, PBR arme/drone)
 │   ├── Level.ts       # arène : boxes texturées + modèles scannés clonés
-│   ├── geometry.ts    # boxUV (densité de texels), ensureUV1 (aoMap)
+│   ├── geometry.ts    # boxUV (densité de texels), ensureUV1 (aoMap),
+│   │                  #   boxProjectUV (UV box-projetés pour GLB sans UV)
 │   └── textures.ts    # sprites procéduraux (étincelles, flash de bouche)
 ├── player/            # Player.ts : contrôleur FPS
 ├── weapon/
