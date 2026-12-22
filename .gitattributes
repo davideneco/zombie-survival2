@@ -1,0 +1,7 @@
+# Ne jamais convertir les fins de ligne des assets (glTF/binaires/textures)
+public/assets/** -text
+*.gltf -text
+*.bin -text
+*.jpg -text
+*.hdr -text
+*.png -text
