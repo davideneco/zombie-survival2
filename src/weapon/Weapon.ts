@@ -124,7 +124,11 @@ export class Weapon {
       this.camera.fov = fov;
       this.camera.updateProjectionMatrix();
     }
-    this.hud.setCrosshairVisible(this.adsT < 0.6);
+    // Fondu du réticule lié à la montée de la visée : même valeur lissée
+    // (adsT) que la pose de l'arme, donc le réticule s'efface exactement
+    // quand les organes de visée arrivent au centre — pas de seuil brutal
+    // qui clignote ni de désynchronisation au dé-visage.
+    this.hud.setCrosshairOpacity(THREE.MathUtils.clamp(1 - this.adsT * 1.8, 0, 1));
 
     // --- Rechargement : progression et timeline d'animation ---
     let reloadDip = 0;
@@ -365,6 +369,7 @@ export class Weapon {
     return {
       ammo: this.ammo,
       reserve: this.reserve,
+      adsT: +this.adsT.toFixed(3),
       reloading: this.reloadTimer > 0,
       reloadProgress:
         this.reloadTimer > 0 ? this.reloadElapsed / this.config.reloadDuration : 0,

@@ -13,6 +13,8 @@ export class Hud {
   private readonly overlayButton = document.getElementById('overlay-button')!;
 
   private hitmarkerTimer: number | undefined;
+  private lastSpread = '';
+  private lastCrosshairOpacity = -1;
 
   setAmmo(mag: number, reserve: number): void {
     this.ammoMagEl.textContent = String(mag);
@@ -30,11 +32,25 @@ export class Hud {
   }
 
   setSpread(px: number): void {
-    this.crosshair.style.setProperty('--spread', `${px.toFixed(1)}px`);
+    // Écriture DOM uniquement si la valeur change réellement (elle est
+    // mise à jour à chaque frame) — évite les recalculs de style inutiles.
+    const v = px.toFixed(1);
+    if (v === this.lastSpread) return;
+    this.lastSpread = v;
+    this.crosshair.style.setProperty('--spread', `${v}px`);
   }
 
-  setCrosshairVisible(visible: boolean): void {
-    this.crosshair.style.opacity = visible ? '1' : '0';
+  /**
+   * Opacité du réticule pilotée en continu par le jeu (fondu ADS lié à la
+   * montée de l'arme). Pas de transition CSS : la valeur est déjà lissée
+   * côté JS, une transition redémarrerait à chaque frame et ferait
+   * "glisser" le réticule.
+   */
+  setCrosshairOpacity(opacity: number): void {
+    const o = Math.round(opacity * 100) / 100;
+    if (o === this.lastCrosshairOpacity) return;
+    this.lastCrosshairOpacity = o;
+    this.crosshair.style.opacity = String(o);
   }
 
   hitmarker(kill: boolean): void {

@@ -88,7 +88,8 @@ src/
 │   ├── geometry.ts    # boxUV (densité de texels), ensureUV1 (aoMap),
 │   │                  #   boxProjectUV (UV box-projetés pour GLB sans UV)
 │   └── textures.ts    # sprites procéduraux (étincelles, flash de bouche)
-├── player/            # Player.ts : contrôleur FPS
+├── player/            # Player.ts : contrôleur FPS (collisions AABB par
+│                      #   axes : skin, prev-checks, substeps, sonde de sol)
 ├── weapon/
 │   ├── WeaponConfig.ts # WEAPONS : config data-driven de chaque arme
 │   ├── WeaponRig.ts    # normalisation GLB + pièces animables par nom +
@@ -168,6 +169,21 @@ public/assets/
 - **`dt` clampé à 50 ms** : à très bas fps le temps de jeu ralentit —
   les tests headless pilotent les screenshots sur la progression réelle
   (`window.__game.getDebugState()`), pas sur le temps réel.
+- **Collisions AABB : le contact franc n'est PAS une collision.**
+  `Box3.intersectsBox` compte le toucher comme une intersection : un joueur
+  snapé contre un mur "intersectait" encore le mur au frame suivant, et le
+  résolution sur les autres axes le téléportait à l'extrémité du mur, à son
+  sommet (6 m) ou sous le sol. Solutions dans `Player.ts` : chevauchement
+  **strict** avec peau `SKIN` (2 cm), résolution uniquement si la position
+  **précédente** était de ce côté de la surface, **substeps** de 20 cm max
+  (anti-tunneling), tous les colliders testés (pas de `break`), et **sonde
+  de sol** pour un contact stable sans micro-rebond.
+- **Pas de transition CSS sur le réticule** : `--spread` et l'opacité sont
+  mis à jour à chaque frame (valeurs déjà lissées côté JS via `adsT` /
+  `spread`) ; une transition CSS redémarrerait en permanence et ferait
+  lagger/gigoter les branches. Le fondu ADS est continu :
+  `opacité = clamp(1 - adsT * 1.8, 0, 1)`, synchronisé avec la montée de
+  l'arme.
 
 ## Vérification headless (Puppeteer)
 
@@ -175,6 +191,9 @@ public/assets/
 node .cache/verify.cjs         # 3 modes AO : erreurs console + screenshots
 node .cache/verify_weapon.cjs  # tir + reload piloté par reloadProgress
                                # (chargeur qui tombe / remonte / culasse)
+node .cache/verify_collisions.cjs # collisions (mur, caisse, saut, chute,
+                               #   arène) + crosshair ADS, via getDebugState()
+                               #   et debugTeleport() — 24 assertions
 ```
 
 ## Crédits assets

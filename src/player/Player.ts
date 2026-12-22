@@ -5,6 +5,18 @@ import { Level } from '../world/Level';
 const WISH_DIR = new THREE.Vector3();
 
 /**
+ * Tolérance de contact ("skin") : deux AABB qui se touchent exactement ne
+ * sont PAS en collision. Sans elle, le contact franc compte comme une
+ * intersection et le moindre déplacement latéral contre un mur déclenche
+ * un snap sur un autre axe (téléportation au sommet du mur / sous le sol).
+ */
+const SKIN = 0.02;
+/** Déplacement maximal par substep : évite le tunneling à bas fps. */
+const MAX_SUBSTEP = 0.2;
+/** Vide maximal sous les pieds pour rester "collé" au sol (descente de marches). */
+const GROUND_SNAP = 0.08;
+
+/**
  * Contrôleur FPS : pointer lock, déplacement WASD/ZQSD (via e.code,
  * compatible AZERTY), sprint, saut, gravité, collisions AABB par axe
  * et head bob procédural.
@@ -80,6 +92,19 @@ export class Player {
     this.moveAxis('z', this.velocity.z * dt);
     this.onGround = false;
     this.moveAxis('y', this.velocity.y * dt);
+
+    // Sonde de sol : maintient un contact stable (évite l'oscillation
+    // gravité/snap qui faisait micro-rebondir le joueur) et permet de
+    // descendre de petites marches sans décoller.
+    if (this.velocity.y <= 0) {
+      const groundY = this.groundHeightBelow();
+      if (groundY !== null && this.position.y - groundY <= GROUND_SNAP) {
+        this.position.y = groundY;
+        this.velocity.y = 0;
+        this.onGround = true;
+      }
+    }
+    // Sol de l'arène (plan à y = 0, sans collider) — filet de sécurité.
     if (this.position.y <= 0) {
       this.position.y = 0;
       this.velocity.y = 0;
@@ -104,45 +129,88 @@ export class Player {
   }
 
   /**
-   * Déplace le joueur sur un axe puis résout les collisions par
-   * "snapping" contre les Box3 du niveau (pas de réversion : le joueur
-   * reste exactement au contact de la surface).
+   * Déplace le joueur sur un axe, découpé en substeps (anti-tunneling),
+   * puis résout les collisions par "snapping" contre les Box3 du niveau.
    */
   private moveAxis(axis: 'x' | 'y' | 'z', amount: number): void {
     if (amount === 0) return;
+    const steps = Math.max(1, Math.ceil(Math.abs(amount) / MAX_SUBSTEP));
+    const step = amount / steps;
+    for (let i = 0; i < steps; i++) this.stepAxis(axis, step);
+  }
+
+  /**
+   * Un substep de déplacement + résolution. Règle d'or : on ne résout sur
+   * un axe QUE si le joueur venait de l'extérieur de ce côté avant le pas
+   * (vérification sur la position précédente). Sans cela, un simple contact
+   * latéral avec un mur détecterait une "collision" sur les axes z et y et
+   * téléporterait le joueur à l'extrémité du mur, à son sommet (6 m) ou
+   * sous le sol. Tous les colliders sont testés (pas de break) : le snap le
+   * plus restrictif l'emporte.
+   */
+  private stepAxis(axis: 'x' | 'y' | 'z', amount: number): void {
+    const prev = this.position[axis];
     this.position[axis] += amount;
 
-    // AABB du joueur légèrement rétrécie (tolérance de 5 cm) pour ne pas
-    // accrocher le sol lors des déplacements latéraux.
-    const box = new THREE.Box3(
-      new THREE.Vector3(
-        this.position.x - this.radius,
-        this.position.y + 0.05,
-        this.position.z - this.radius,
-      ),
-      new THREE.Vector3(
-        this.position.x + this.radius,
-        this.position.y + this.height - 0.05,
-        this.position.z + this.radius,
-      ),
-    );
-
     for (const c of this.level.colliders) {
-      if (!box.intersectsBox(c)) continue;
+      if (!this.overlaps(c)) continue;
+
       if (axis === 'y') {
         if (amount < 0) {
+          // Atterrissage : les pieds doivent avoir franchi le dessus du
+          // collider pendant CE pas (ils étaient au-dessus avant).
+          if (prev < c.max.y) continue;
           this.position.y = c.max.y;
+          this.velocity.y = 0;
           this.onGround = true;
         } else {
+          // Plafond : la tête devait être sous le dessous du collider.
+          if (prev + this.height > c.min.y + SKIN) continue;
           this.position.y = c.min.y - this.height;
+          this.velocity.y = Math.min(this.velocity.y, 0);
         }
-        this.velocity.y = 0;
+      } else if (amount > 0) {
+        if (prev + this.radius > c.min[axis] + SKIN) continue;
+        this.position[axis] = c.min[axis] - this.radius;
+        this.velocity[axis] = 0;
       } else {
-        if (amount > 0) this.position[axis] = c.min[axis] - this.radius;
-        else this.position[axis] = c.max[axis] + this.radius;
+        if (prev - this.radius < c.max[axis] - SKIN) continue;
+        this.position[axis] = c.max[axis] + this.radius;
         this.velocity[axis] = 0;
       }
-      break;
     }
+  }
+
+  /**
+   * Chevauchement STRICT de l'AABB joueur (réduite de SKIN de chaque côté)
+   * avec le collider : le contact franc n'est pas une collision.
+   */
+  private overlaps(c: THREE.Box3): boolean {
+    const p = this.position;
+    return (
+      p.x - this.radius + SKIN < c.max.x &&
+      p.x + this.radius - SKIN > c.min.x &&
+      p.y + SKIN < c.max.y &&
+      p.y + this.height - SKIN > c.min.y &&
+      p.z - this.radius + SKIN < c.max.z &&
+      p.z + this.radius - SKIN > c.min.z
+    );
+  }
+
+  /**
+   * Hauteur du sol sous les pieds : dessus le plus haut parmi les colliders
+   * survolés (ou le plan de l'arène à y = 0). Ne retourne que des surfaces
+   * situées sous les pieds (à SKIN près) — jamais un plafond.
+   */
+  private groundHeightBelow(): number | null {
+    const p = this.position;
+    let best: number | null = 0; // sol de l'arène, présent partout dans les murs
+    for (const c of this.level.colliders) {
+      if (p.x + this.radius <= c.min.x || p.x - this.radius >= c.max.x) continue;
+      if (p.z + this.radius <= c.min.z || p.z - this.radius >= c.max.z) continue;
+      if (c.max.y > p.y + SKIN) continue; // surface au-dessus des pieds
+      if (best === null || c.max.y > best) best = c.max.y;
+    }
+    return best;
   }
 }

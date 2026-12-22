@@ -36,14 +36,15 @@ html, body {
   position: absolute;
   left: 50%;
   top: 50%;
-  transition: opacity 0.15s;
+  /* Pas de transition CSS : l'opacité et l'écartement sont lissés côté JS
+     (adsT / spread damped). Une transition redémarrerait à chaque frame
+     et ferait lagger/gigoter les branches du réticule. */
 }
 
 #crosshair .ch {
   position: absolute;
   background: rgba(255, 255, 255, 0.95);
   mix-blend-mode: difference;
-  transition: top 0.08s ease-out, left 0.08s ease-out;
 }
 
 .ch-t { width: 2px; height: 7px; left: -1px; top: calc(-1 * var(--spread) - 7px); }

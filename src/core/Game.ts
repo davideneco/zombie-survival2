@@ -251,13 +251,36 @@ export class Game {
 
   /** État de debug (tests headless, debugging) — exposé via window.__game. */
   getDebugState(): Record<string, unknown> {
+    const p = this.player.position;
+    const v = this.player.velocity;
     return {
       state: this.state,
       score: this.score,
       timeLeft: +this.timeLeft.toFixed(2),
       keys: [...this.input.keys],
       locked: this.input.locked,
+      player: {
+        x: +p.x.toFixed(3),
+        y: +p.y.toFixed(3),
+        z: +p.z.toFixed(3),
+        vx: +v.x.toFixed(3),
+        vy: +v.y.toFixed(3),
+        vz: +v.z.toFixed(3),
+        onGround: this.player.onGround,
+        yaw: +this.player.yaw.toFixed(3),
+        pitch: +this.player.pitch.toFixed(3),
+      },
       weapon: this.weapon.getDebugState(),
     };
+  }
+
+  /**
+   * Téléportation de debug (tests headless uniquement) : place le joueur
+   * à (x, y, z), annule sa vélocité et optionnellement son yaw.
+   */
+  debugTeleport(x: number, y: number, z: number, yaw?: number): void {
+    this.player.position.set(x, y, z);
+    this.player.velocity.set(0, 0, 0);
+    if (yaw !== undefined) this.player.yaw = yaw;
   }
 }
