@@ -80,6 +80,9 @@ export class Weapon {
     }
     this.rig = WeaponRig.fromModel(model, { targetLength: config.targetLength });
     this.group.add(this.rig.root);
+    // Layer 1 = viewmodel : éclairé par le light rig dédié (Game.ts)
+    // en plus de la lumière ambiante du niveau.
+    this.rig.root.traverse((o) => o.layers.enable(1));
 
     // Bouche du canon + flash
     this.muzzle.position.copy(this.rig.muzzlePosition);

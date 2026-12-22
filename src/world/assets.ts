@@ -12,13 +12,14 @@ export interface PBRSet {
 export interface GameAssets {
   floor: PBRSet;
   wall: PBRSet;
+  gunMetal: PBRSet;
   hdri: THREE.Texture;
   /** Prototypes de modèles (clonés par le niveau, l'arme et les cibles). */
   models: Record<string, THREE.Group>;
 }
 
 interface TextureDef {
-  key: 'floor' | 'wall';
+  key: 'floor' | 'wall' | 'gunMetal';
   id: string;
   repeat: [number, number];
 }
@@ -31,6 +32,8 @@ interface TextureDef {
 const TEXTURE_DEFS: TextureDef[] = [
   { key: 'floor', id: 'concrete_floor_worn_001', repeat: [40, 40] },
   { key: 'wall', id: 'concrete_wall_005', repeat: [1, 1] },
+  // Arme : UV box-projetés en unités de tuile → repeat 1,1 + RepeatWrapping
+  { key: 'gunMetal', id: 'metal_plate_02', repeat: [1, 1] },
 ];
 
 /** Modèles glTF scannés Poly Haven (CC0, 1K). */
@@ -71,25 +74,43 @@ function prepareModel(model: THREE.Group): void {
   });
 }
 
-/** Les matériaux du GLB d'arme sont sombres : on les éclaircit et on règle le PBR. */
-function enhanceWeaponMaterials(model: THREE.Group): void {
-  const colors: Record<string, number> = {
-    Primary: 0x343a42,
-    Secondary: 0x4e555e,
-    Highlight: 0x7e8792,
+/**
+ * Matériaux de l'arme : albedo contrôlé (acier bleui / polymère) + normal
+ * map et roughness map du scan métal (rayures, usure) projetées en
+ * box-mapping. Pas de diffuse du scan (trop rouillé/sombre pour une arme) :
+ * le détail vient des maps de surface, la teinte reste maîtrisée.
+ * Les UV sont bakés par WeaponRig en unités de tuile.
+ */
+function enhanceWeaponMaterials(model: THREE.Group, gunMetal: PBRSet): void {
+  const PART_PARAMS: Record<string, { color: number; metalness: number; roughness: number }> = {
+    Primary: { color: 0x424852, metalness: 0.7, roughness: 0.55 }, // carcasse : acier bleui
+    Secondary: { color: 0x33383f, metalness: 0.25, roughness: 0.7 }, // polymère
+    Highlight: { color: 0x9aa2ac, metalness: 0.8, roughness: 0.4 }, // métal usé clair
   };
+  const cache = new Map<string, THREE.MeshStandardMaterial>();
   model.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
     if (!mesh.isMesh) return;
     const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-    for (const mat of materials) {
+    const next = materials.map((mat) => {
       const std = mat as THREE.MeshStandardMaterial;
-      const c = colors[std.name];
-      if (c !== undefined) std.color.setHex(c);
-      std.metalness = 0.6;
-      std.roughness = 0.42;
-      std.envMapIntensity = 1.4;
-    }
+      let m = cache.get(std.name);
+      if (!m) {
+        const params = PART_PARAMS[std.name] ?? PART_PARAMS.Primary;
+        m = new THREE.MeshStandardMaterial({
+          color: params.color,
+          normalMap: gunMetal.normalMap,
+          normalScale: new THREE.Vector2(1.0, 1.0),
+          roughnessMap: gunMetal.armMap,
+          roughness: params.roughness,
+          metalness: params.metalness,
+          envMapIntensity: 1.8,
+        });
+        cache.set(std.name, m);
+      }
+      return m;
+    });
+    mesh.material = Array.isArray(mesh.material) ? next : next[0];
   });
 }
 
@@ -175,11 +196,14 @@ export async function loadAssets(onProgress?: (ratio: number) => void): Promise<
     models[id] = model;
   });
 
+  // Le set métal de l'arme doit être prêt avant l Enhancement des matériaux GLB
+const gunMetalReady = Promise.all(textureJobs).then(() => sets.gunMetal!);
+
   const glbJobs = Object.entries(GLB_MODELS).map(async ([key, url]) => {
     const gltf = await gltfLoader.loadAsync(url);
     const model = gltf.scene;
     prepareModel(model);
-    if (key === 'weapon_m4') enhanceWeaponMaterials(model);
+    if (key === 'weapon_m4') enhanceWeaponMaterials(model, await gunMetalReady);
     if (key === 'drone_quad') enhanceDroneMaterials(model);
     models[key] = model;
   });
@@ -192,6 +216,7 @@ export async function loadAssets(onProgress?: (ratio: number) => void): Promise<
   return {
     floor: sets.floor!,
     wall: sets.wall!,
+    gunMetal: sets.gunMetal!,
     hdri,
     models,
   };

@@ -1,4 +1,5 @@
 import * as THREE from 'three/webgpu';
+import { boxProjectUV } from '../world/geometry';
 
 export interface WeaponRigOptions {
   /** Longueur normalisée du modèle en mètres (viewmodel). */
@@ -78,6 +79,18 @@ export class WeaponRig {
       (muzzleBox.min.y + muzzleBox.max.y) / 2,
       muzzleBox.min.z - 0.01,
     );
+
+    // 6) UV box-projetés pour les textures scannées (le GLB n'a pas d'UV
+    // exploitables). Positions transformées dans l'espace du rig (mètres),
+    // tuile de 12 cm (rayures lisibles à l'écran). Géométrie clonée pour
+    // ne pas muter le prototype.
+    this.root.updateMatrixWorld(true);
+    model.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      mesh.geometry = mesh.geometry.clone();
+      boxProjectUV(mesh.geometry, mesh.matrixWorld, 0.12);
+    });
   }
 
   static fromModel(model: THREE.Group, opts: WeaponRigOptions): WeaponRig {

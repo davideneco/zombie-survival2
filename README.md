@@ -74,8 +74,8 @@ La **culasse cycle aussi à chaque tir** (liée au ressort de recul) et
 ```
 src/
 ├── core/
-│   ├── Game.ts        # WebGPURenderer, HDRI, états, boucle, fill light viewmodel,
-│   │                  #   getDebugState() exposé via window.__game
+│   ├── Game.ts        # WebGPURenderer, HDRI, états, boucle, light rig viewmodel
+│   │                  #   (key/rim/fill sur layer 1), getDebugState() via window.__game
 │   ├── PostFX.ts      # pipeline TSL : pre-pass MRT (normales + vélocité), TRAA,
 │   │                  #   GTAO temporel via builtinAOContext, bloom, vignette
 │   ├── Input.ts       # clavier/souris, pointer lock, appuis "lattchés"
@@ -91,9 +91,10 @@ src/
 ├── weapon/
 │   ├── WeaponConfig.ts # WEAPONS : config data-driven de chaque arme
 │   ├── WeaponRig.ts    # normalisation GLB + pièces animables par nom +
-│   │                   #   conversion d'offsets viewmodel → espace local
+│   │                   #   conversion d'offsets viewmodel → espace local +
+│   │                   #   baking d'UV box-projetés (textures scannées)
 │   ├── Weapon.ts       # tir hitscan, recul, ADS, timeline de reload animée,
-│   │                   #   culasse (cycle au tir + hold-open à vide)
+│   │                   #   culasse (cycle au tir + hold-open à vide), layer 1
 │   └── Effects.ts      # traceurs, particules (quads instanciés), décals
 ├── game/              # Targets.ts : drones quadcopter (rotors animés)
 ├── audio/
@@ -125,6 +126,25 @@ public/assets/
   claquement, traction + double clac de la poignée de culasse).
 - Profils data-driven dans `PROFILES` — ajouter une famille d'arme =
   ajouter un profil.
+
+## Réalisme de l'arme (viewmodel)
+
+- **Albedo contrôlé + maps de détail scannées** : le diffuse du scan métal
+  (`metal_plate_02`) étant un acier rouillé très sombre, l'arme utilise une
+  teinte maîtrisée par pièce (acier bleui `Primary`, polymère `Secondary`,
+  métal usé clair `Highlight`) + **normal map et roughness map du scan**
+  pour les rayures et l'usure. C'est la recette classique du métal usé en
+  jeu vidéo.
+- **UV box-projetés bakés** (`boxProjectUV`) : le GLB n'a pas d'UV
+  exploitables ; pour chaque sommet on projette la position sur le plan
+  perpendiculaire à l'axe dominant de la normale (tuile de 12 cm, en
+  mètres dans l'espace du rig). Les UV suivent les pièces animées.
+- **Light rig viewmodel sur layer 1** : key light chaude + rim light
+  froide (directionnelles parentées à la caméra, cibles aussi parentées)
+  + fill ponctuel. Les lumières sont sur `layers.set(1)` et seuls les
+  meshes de l'arme ont le layer 1 activé → l'arme est éclairée comme en
+  studio **sans affecter le niveau**. Les réflexions HDRI s'appliquent
+  en plus (environnement non filtré par layers).
 
 ## Pièges rencontrés (documentés pour la maintenance)
 

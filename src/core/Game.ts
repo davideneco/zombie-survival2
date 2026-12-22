@@ -88,11 +88,28 @@ export class Game {
     );
     this.scene.add(this.camera);
 
-    // Lumière de remplissage du viewmodel : portée courte (~3 m) pour
-    // n éclairir que l'arme proche de la caméra, pas le niveau.
-    const viewmodelFill = new THREE.PointLight(0xfff4e6, 4.0, 3, 2);
-    viewmodelFill.position.set(0.25, 0.15, 0.3);
-    this.camera.add(viewmodelFill);
+    // Light rig dédié au viewmodel (layer 1 = arme uniquement) : key chaude,
+    // rim froide, fill doux. Le niveau (layer 0) n'est pas affecté.
+    const keyLight = new THREE.DirectionalLight(0xfff0dd, 3.2);
+    keyLight.position.set(-0.6, 0.9, 0.6);
+    keyLight.target.position.set(0, 0, -1);
+    keyLight.layers.set(1);
+    this.camera.add(keyLight);
+    this.camera.add(keyLight.target);
+
+    const rimLight = new THREE.DirectionalLight(0xbfd4ff, 1.8);
+    rimLight.position.set(0.9, 0.4, -0.8);
+    rimLight.target.position.set(0, 0, -1);
+    rimLight.layers.set(1);
+    this.camera.add(rimLight);
+    this.camera.add(rimLight.target);
+
+    const fillLight = new THREE.PointLight(0xfff4e6, 1.8, 3, 2);
+    fillLight.position.set(0.25, 0.1, 0.3);
+    fillLight.layers.set(1);
+    this.camera.add(fillLight);
+
+    this.camera.layers.enable(1);
 
     this.input = new Input(canvas);
     this.level = new Level(this.scene, assets);
