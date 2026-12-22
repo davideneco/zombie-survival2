@@ -1,5 +1,10 @@
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
+import { SMAAPass } from 'three/examples/jsm/postprocessing/SMAAPass.js';
 import { Input } from './Input';
 import { Level } from '../world/Level';
 import { Player } from '../player/Player';
@@ -8,21 +13,49 @@ import { Effects } from '../weapon/Effects';
 import { Targets } from '../game/Targets';
 import { AudioEngine } from '../audio/AudioEngine';
 import { Hud } from '../ui/Hud';
+import { GameAssets } from '../world/assets';
 
 type GameState = 'menu' | 'playing' | 'paused' | 'ended';
 
 const ROUND_DURATION = 60;
 
+/** Vignette cinématographique légère (appliquée après le tone mapping). */
+const VignetteShader = {
+  uniforms: {
+    tDiffuse: { value: null },
+    strength: { value: 0.32 },
+  },
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tDiffuse;
+    uniform float strength;
+    varying vec2 vUv;
+    void main() {
+      vec4 texel = texture2D(tDiffuse, vUv);
+      vec2 centered = vUv - vec2(0.5);
+      float vig = clamp(1.0 - dot(centered, centered) * strength * 4.0, 0.0, 1.0);
+      gl_FragColor = vec4(texel.rgb * vig, texel.a);
+    }
+  `,
+};
+
 /**
- * Orchestrateur de la démo : renderer (PBR, ombres PCF douces,
- * tone mapping ACES, environnement PMREM), boucle de jeu à états
- * (menu / playing / paused / ended) et câblage de tous les systèmes.
+ * Orchestrateur de la démo : renderer (PBR, ombres PCF douces, tone mapping
+ * ACES), éclairage HDRI, post-processing (bloom, vignette, SMAA) et boucle
+ * de jeu à états (menu / playing / paused / ended).
  */
 export class Game {
   private readonly renderer: THREE.WebGLRenderer;
   private readonly scene = new THREE.Scene();
   private readonly camera: THREE.PerspectiveCamera;
   private readonly clock = new THREE.Clock();
+  private readonly composer: EffectComposer;
 
   private readonly input: Input;
   private readonly level: Level;
@@ -38,21 +71,27 @@ export class Game {
   private timeLeft = ROUND_DURATION;
   private elapsed = 0;
 
-  constructor(private readonly canvas: HTMLCanvasElement) {
+  constructor(
+    private readonly canvas: HTMLCanvasElement,
+    assets: GameAssets,
+  ) {
     this.renderer = new THREE.WebGLRenderer({
       canvas,
       antialias: true,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.75));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.05;
+    this.renderer.toneMappingExposure = 1.0;
 
-    this.scene.background = new THREE.Color(0x8d99ae);
-    this.scene.fog = new THREE.Fog(0x8d99ae, 45, 95);
+    // HDRI réel : ciel visible + éclairage/réflexions PBR de la scène
+    this.scene.background = assets.hdri;
+    this.scene.environment = assets.hdri;
+    this.scene.environmentIntensity = 0.85;
+    this.scene.fog = new THREE.Fog(0xa9b8c6, 55, 120);
 
     this.camera = new THREE.PerspectiveCamera(
       75,
@@ -62,12 +101,8 @@ export class Game {
     );
     this.scene.add(this.camera);
 
-    // Environnement PBR : réflexions réalistes sur tous les matériaux métal
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-
     this.input = new Input(canvas);
-    this.level = new Level(this.scene);
+    this.level = new Level(this.scene, assets);
     this.effects = new Effects(this.scene);
     this.targets = new Targets(this.scene, this.effects, this.audio, (pts) =>
       this.addScore(pts),
@@ -82,7 +117,26 @@ export class Game {
       this.effects,
       this.audio,
       this.hud,
+      assets,
     );
+
+    // --- Post-processing ---
+    // RenderPass rend en linéaire HDR dans une target ; OutputPass applique
+    // le tone mapping ACES + la conversion sRGB en fin de chaîne.
+    this.composer = new EffectComposer(this.renderer);
+    this.composer.addPass(new RenderPass(this.scene, this.camera));
+    this.composer.addPass(
+      new UnrealBloomPass(
+        new THREE.Vector2(window.innerWidth, window.innerHeight),
+        0.25, // strength — subtil, pour les émissifs et reflets du soleil
+        0.5, // radius
+        0.9, // threshold (espace linéaire HDR)
+      ),
+    );
+    this.composer.addPass(new OutputPass());
+    this.composer.addPass(new ShaderPass(VignetteShader));
+    this.composer.addPass(new SMAAPass());
+    this.composer.setSize(window.innerWidth, window.innerHeight);
 
     this.input.onLockChange = (locked) => this.handleLockChange(locked);
     this.input.onLockError = () => this.handleLockError();
@@ -95,7 +149,7 @@ export class Game {
 
     this.hud.showOverlay(
       'FPS PHOTORÉALISTE',
-      'Démo technique — Three.js + TypeScript · PBR, ombres douces, tone mapping ACES',
+      'Three.js + TypeScript · PBR scanné, HDRI, bloom, SMAA — assets Poly Haven (CC0)',
       'CLIQUE POUR JOUER',
     );
     this.hud.setScore(0);
@@ -124,7 +178,7 @@ export class Game {
     this.weapon.group.visible = this.state === 'playing' || this.state === 'paused';
     this.targets.update(dt, this.elapsed);
     this.effects.update(dt);
-    this.renderer.render(this.scene, this.camera);
+    this.composer.render(dt);
   }
 
   private handleLockChange(locked: boolean): void {
@@ -190,5 +244,6 @@ export class Game {
     this.camera.aspect = window.innerWidth / window.innerHeight;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.composer.setSize(window.innerWidth, window.innerHeight);
   }
 }

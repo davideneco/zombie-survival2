@@ -7,13 +7,15 @@ import { Effects } from './Effects';
 import { AudioEngine } from '../audio/AudioEngine';
 import { Hud } from '../ui/Hud';
 import { flashTexture } from '../world/textures';
+import { GameAssets } from '../world/assets';
 
 const BASE_POS = new THREE.Vector3();
 
 /**
- * Arme à feu hitscan avec viewmodel procédural (fusil d'assaut),
- * recul à ressort, dispersion cumulative, visée ADS (clic droit),
- * rechargement animé et flash de bouche (mesh + lumière).
+ * Arme à feu hitscan avec viewmodel procédural (fusil d'assaut) dont le
+ * métal utilise les maps PBR scannées, recul à ressort, dispersion
+ * cumulative, visée ADS (clic droit), rechargement animé et flash de
+ * bouche (mesh + lumière).
  */
 export class Weapon {
   readonly group = new THREE.Group();
@@ -49,6 +51,7 @@ export class Weapon {
     private readonly effects: Effects,
     private readonly audio: AudioEngine,
     private readonly hud: Hud,
+    private readonly assets: GameAssets,
   ) {
     this.buildModel();
     this.group.position.copy(this.hipPosition);
@@ -57,9 +60,30 @@ export class Weapon {
   }
 
   private buildModel(): void {
-    const metal = new THREE.MeshStandardMaterial({ color: 0x33373d, metalness: 0.85, roughness: 0.32 });
-    const polymer = new THREE.MeshStandardMaterial({ color: 0x1b1d21, metalness: 0.15, roughness: 0.7 });
-    const accent = new THREE.MeshStandardMaterial({ color: 0xb08d57, metalness: 1.0, roughness: 0.28 });
+    // Métal de l'arme : maps PBR scannées (albédo + normal + ARM)
+    const gun = this.assets.gunMetal;
+    const metal = new THREE.MeshStandardMaterial({
+      color: 0x8f959e,
+      map: gun.map,
+      normalMap: gun.normalMap,
+      roughnessMap: gun.armMap,
+      metalnessMap: gun.armMap,
+      roughness: 1,
+      metalness: 1,
+      envMapIntensity: 1.1,
+    });
+    const polymer = new THREE.MeshStandardMaterial({
+      color: 0x1b1d21,
+      metalness: 0.2,
+      roughness: 0.6,
+      envMapIntensity: 0.8,
+    });
+    const accent = new THREE.MeshStandardMaterial({
+      color: 0xb08d57,
+      metalness: 1.0,
+      roughness: 0.25,
+      envMapIntensity: 1.4,
+    });
 
     const add = (
       geo: THREE.BufferGeometry,
@@ -88,7 +112,7 @@ export class Weapon {
     const mag = add(new THREE.BoxGeometry(0.038, 0.15, 0.075), metal, 0, -0.115, -0.06);
     mag.rotation.x = 0.12;
 
-    // Viseur (point rouge doré + anneau) et détail latéral
+    // Viseur (point doré + anneau) et détail latéral
     add(new THREE.BoxGeometry(0.03, 0.03, 0.05), accent, 0, 0.065, -0.02);
     add(new THREE.TorusGeometry(0.018, 0.004, 8, 20), accent, 0, 0.085, -0.02);
     add(new THREE.BoxGeometry(0.075, 0.02, 0.12), accent, 0, 0.02, 0.05);

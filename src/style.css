@@ -178,3 +178,9 @@ html, body {
   background: #f5c565;
   transform: scale(1.04);
 }
+
+#overlay-button:disabled {
+  opacity: 0.45;
+  cursor: wait;
+  transform: none;
+}
