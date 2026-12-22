@@ -3,8 +3,10 @@
 Démo de FPS jouable dans le navigateur : **WebGPURenderer** (fallback
 WebGL2 automatique), post-processing **TSL** avec **GTAO temporel**
 débruité par **TRAA**, matériaux PBR **scannés**, **modèles glTF/GLB**
-(Poly Haven + Poly Pizza, CC0/CC-BY), éclairage **HDRI réel** et audio
-100 % procédural.
+(Poly Haven + Poly Pizza, CC0/CC-BY), éclairage **HDRI réel**,
+**système d'arme data-driven avec reload animé** (chargeur, culasse,
+poignée de culasse) et **audio procédural réaliste** (détonation en
+couches + réverbération à convolution).
 
 ## Lancer la démo
 
@@ -34,112 +36,140 @@ téléchargement requis au build.
 But : détruire un maximum de drones en 60 secondes (100 pts par drone,
 3 impacts, respawn après 2,5 s).
 
+## Système d'arme data-driven
+
+Ajouter une arme = **une entrée de config + un modèle GLB** :
+
+1. Placer le GLB dans `public/assets/models/<id>/` et le déclarer dans
+   `GLB_MODELS` (`src/world/assets.ts`).
+2. Ajouter une entrée dans `WEAPONS` (`src/weapon/WeaponConfig.ts`) :
+   dégâts, cadence, chargeur, durations, positions hip/ADS, recul,
+   dispersion, profil sonore.
+3. C'est tout — `WeaponRig` normalise le modèle (canon → -Z, échelle,
+   centrage, bouche du canon calculée depuis la bbox) et `Weapon`
+   anime les pièces trouvées **par nom** dans le GLB :
+   `Mag`, `Bolt`, `ChargingHandle`, `Trigger`, `Front`.
+
+Pour des animations de pièces, le GLB doit contenir ces nœuds séparés
+(le modèle M4 actuel les a tous). Sans nœud `Mag`/`Bolt`, l'arme
+fonctionne mais sans animation de pièces.
+
+### Timeline de reload (pilotée par `reloadDuration`)
+
+| Phase | Animation | Son |
+|---|---|---|
+| 0.00–0.18 | arme qui bascule (pose reload : canon plonge, puits face caméra) | — |
+| 0.15 | — | clic de déverrouillage |
+| 0.18–0.40 | **le chargeur tombe** (accélération gravitaire) | frottement descendant |
+| 0.40–0.46 | chargeur invisible (nouveau sort de la poche) | — |
+| 0.46–0.72 | **le nouveau chargeur remonte** dans le puits (ease-out) | — |
+| 0.72–0.80 | claquement de mise en place (overshoot) | thunk grave + claquement |
+| 0.80–1.00 | **poignée de culasse tirée puis relâchée**, la culasse suit | raclement + double clac |
+
+La **culasse cycle aussi à chaque tir** (liée au ressort de recul) et
+**reste ouverte** (bolt hold-open) quand le chargeur est vide.
+
 ## Architecture
 
 ```
 src/
 ├── core/
-│   ├── Game.ts        # WebGPURenderer (sans antialias : voir pièges), HDRI,
-│   │                  #   états, boucle (Timer), fill light du viewmodel
-│   ├── PostFX.ts      # pipeline TSL : pre-pass MRT (normales + vélocité),
-│   │                  #   TRAA, GTAO temporel via builtinAOContext, bloom, vignette
-│   ├── Input.ts       # clavier/souris, pointer lock
+│   ├── Game.ts        # WebGPURenderer, HDRI, états, boucle, fill light viewmodel,
+│   │                  #   getDebugState() exposé via window.__game
+│   ├── PostFX.ts      # pipeline TSL : pre-pass MRT (normales + vélocité), TRAA,
+│   │                  #   GTAO temporel via builtinAOContext, bloom, vignette
+│   ├── Input.ts       # clavier/souris, pointer lock, appuis "lattchés"
+│   │                  #   (consumePressed/consumeClick — jamais perdus à bas fps)
 │   └── types/         # three-tsl.d.ts : augmentation de types (const velocity)
 ├── world/
-│   ├── assets.ts      # chargement textures PBR + HDRI + modèles glTF/GLB,
-│   │                  #   préparation matériaux (ombres, anisotropie, PBR arme/drone)
-│   ├── Level.ts       # arène : boxes texturées + modèles scannés clonés (colliders AABB)
-│   ├── geometry.ts    # boxUV (densité de texels uniforme), ensureUV1 (aoMap)
+│   ├── assets.ts      # chargement textures PBR + HDRI + modèles, préparation
+│   │                  #   matériaux (ombres, anisotropie, PBR arme/drone)
+│   ├── Level.ts       # arène : boxes texturées + modèles scannés clonés
+│   ├── geometry.ts    # boxUV (densité de texels), ensureUV1 (aoMap)
 │   └── textures.ts    # sprites procéduraux (étincelles, flash de bouche)
-├── player/            # Player.ts : contrôleur FPS (collisions, saut, head bob)
+├── player/            # Player.ts : contrôleur FPS
 ├── weapon/
-│   ├── Weapon.ts      # viewmodel = modèle GLB normalisé (canon → -Z, 0.72 m),
-│   │                  #   tir hitscan, recul, ADS, rechargement, flash à la bouche
-│   └── Effects.ts     # traceurs, particules (quads instanciés billboardés), décals
-├── game/
-│   └── Targets.ts     # drones quadcopter GLB : rotors animés (pivots), œil émissif,
-│                      #   orientation selon la trajectoire, flash de touche par matériau
-├── audio/             # AudioEngine.ts : synthèse WebAudio procédurale
+│   ├── WeaponConfig.ts # WEAPONS : config data-driven de chaque arme
+│   ├── WeaponRig.ts    # normalisation GLB + pièces animables par nom +
+│   │                   #   conversion d'offsets viewmodel → espace local
+│   ├── Weapon.ts       # tir hitscan, recul, ADS, timeline de reload animée,
+│   │                   #   culasse (cycle au tir + hold-open à vide)
+│   └── Effects.ts      # traceurs, particules (quads instanciés), décals
+├── game/              # Targets.ts : drones quadcopter (rotors animés)
+├── audio/
+│   └── AudioEngine.ts # détonation en couches + réverb à convolution (IR générée)
+│                      #   + reloadSequence synchronisé avec la timeline
 ├── ui/                # Hud.ts : HUD DOM
-├── main.ts            # boot async : assets → Game.create()
+├── main.ts            # boot async : assets → Game.create() → window.__game
 └── style.css
 
 public/assets/
-├── textures/<id>/     # diff.jpg, nor_gl.jpg, arm.jpg (AO/rough/metal combinés)
+├── textures/<id>/     # diff.jpg, nor_gl.jpg, arm.jpg
 ├── hdri/              # kloofendal_48d_partly_cloudy_puresky_1k.hdr
 └── models/
-    ├── <id>/          # modèles glTF Poly Haven (caisses, fûts, barrières…)
-    ├── weapon_m4/     # carabine GLB (Quaternius, CC0)
+    ├── <id>/          # props glTF Poly Haven
+    ├── weapon_m4/     # M4 Carbine GLB à pièces nommées (AdamKokrito, CC-BY 3.0)
     └── drone_quad/    # quadcopter GLB (NateGazzard, CC-BY 3.0)
 ```
 
-## Choix techniques
+## Audio procédural réaliste
 
-- **WebGPURenderer** (`three/webgpu`) : backend WebGPU natif, **fallback
-  WebGL2 automatique**. Backend actif loggé dans la console
-  (`[FPS] Backend de rendu : …`).
-- **TRAA** (`TRAANode`) : anti-aliasing temporel + débruitage temporel du
-  GTAO. Nécessite un buffer **vélocité** dans le pre-pass MRT
-  (`mrt({ output: packNormalToRGB(normalView), velocity })`, texture RG
-  16 bits). Le GTAO passe en `useTemporalFiltering = true`.
-- **GTAO** (`GTAONode`) injecté dans le terme indirect des matériaux via
-  `builtinAOContext` — occlusion physiquement correcte. Diagnostic :
-  `?ao=off` (sans AO), `?ao=only` (buffer AO en niveaux de gris).
-- **Bloom + vignette** en nodes TSL par-dessus le résultat TRAA ; tone
-  mapping ACES + sRGB appliqués par le `RenderPipeline`.
-- **HDRI en environnement direct** : `scene.environment = textureHDRI`
-  (equirect) — le node system applique le PMREM automatiquement.
-- **Viewmodel normalisé automatiquement** : l'axe le plus long du GLB
-  devient l'axe du canon (-Z), échelle normalisée (0.72 m), centrage sur
-  la bounding box, bouche du canon calculée depuis la bbox → le flash de
-  bouche suit n'importe quel modèle d'arme remplacé.
-- **Drones animés** : rotors mis en rotation via des pivots centrés sur
-  chaque rotor (les nœuds du GLB sont à l'origine), orientation dans la
-  direction de patrouille, matériaux clonés par drone pour le flash de
-  touche individuel.
+- **Détonation en couches** : crack supersonique (highpass 2.8 kHz),
+  corps (bandpass 900 Hz), thump grave (sine 170→48 Hz), mécanisme de
+  culasse (clic retardé), slap-back d'arène (écho lowpass retardé 190 ms).
+- **Réverbération à convolution** : réponse impulsionnelle générée
+  (bruit à décroissance exponentielle + premières réflexions des murs),
+  send dosé par profil d'arme (`rifle` / `pistol` / `shotgun`).
+- **reloadSequence(duration)** : sons planifiés aux mêmes phases que
+  la timeline d'animation (déverrouillage, sortie, thunk d'insertion,
+  claquement, traction + double clac de la poignée de culasse).
+- Profils data-driven dans `PROFILES` — ajouter une famille d'arme =
+  ajouter un profil.
 
 ## Pièges rencontrés (documentés pour la maintenance)
 
-- **Double PMREM = environnement noir** : ne pas pré-filtrer le HDRI avec
-  `PMREMGenerator` avant de l'assigner à `scene.environment`.
+- **Double PMREM = environnement noir** : ne pas pré-filtrer le HDRI
+  avant `scene.environment` (PMREM automatique côté nodes).
 - **`antialias: true` sur le WebGPURenderer = conflit TRAA** : les
-  `PassNode` héritent du sample count du renderer ; avec MSAA 4x le TRAA
-  ne peut plus copier le depth. Solution : pas d'`antialias` sur le
-  renderer + `prePass.options.samples = 0` explicite (l'AA vient du TRAA).
-- **Points rendus en 1 pixel** par le WebGPURenderer (limitation WebGPU) :
-  particules en `InstancedMesh` de quads billboardés.
-- **`PCFSoftShadowMap` supprimé** dans le WebGPURenderer → `PCFShadowMap`.
-- **`THREE.Clock` déprécié** → `THREE.Timer`.
-- **const `velocity` absente des types** @types/three 0.188 (présente au
-  runtime) → augmentation de module dans `src/types/three-tsl.d.ts`.
-- **Matériaux GLB quasi noirs** (baseColor ~0.02) : éclaircis au chargement
-  dans `assets.ts` (`enhanceWeaponMaterials`).
+  `PassNode` héritent du sample count du renderer. Solution : pas
+  d'`antialias` + `prePass.options.samples = 0` (l'AA vient du TRAA).
+- **Points rendus en 1 pixel** (limitation WebGPU) : particules en
+  `InstancedMesh` de quads billboardés.
+- **Appuis clavier perdus à bas fps** : le polling par frame rate rate
+  les appuis courts entre deux frames → appuis **lattchés** dans Input
+  (`consumePressed` / `consumeClick`).
+- **`PCFSoftShadowMap` supprimé** → `PCFShadowMap` ; **`Clock` déprécié**
+  → `Timer` ; **const `velocity` absente des types** → augmentation de
+  module (`src/types/three-tsl.d.ts`).
+- **Pose de reload** : rotation.x **négative** = canon qui plonge ET
+  puits de chargeur qui pivote vers le joueur (sinon le chargeur tombe
+  hors champ).
+- **`dt` clampé à 50 ms** : à très bas fps le temps de jeu ralentit —
+  les tests headless pilotent les screenshots sur la progression réelle
+  (`window.__game.getDebugState()`), pas sur le temps réel.
 
 ## Vérification headless (Puppeteer)
 
 ```bash
-node .cache/verify.cjs   # Chrome headless (WebGPU) : erreurs console +
-                         # screenshots dans .cache/ pour 3 modes AO
+node .cache/verify.cjs         # 3 modes AO : erreurs console + screenshots
+node .cache/verify_weapon.cjs  # tir + reload piloté par reloadProgress
+                               # (chargeur qui tombe / remonte / culasse)
 ```
 
 ## Crédits assets
 
-- Textures, HDRI, modèles de props : [Poly Haven](https://polyhaven.com) — **CC0**
-  (`concrete_floor_worn_001`, `concrete_wall_005`,
-  `kloofendal_48d_partly_cloudy_puresky`, `wooden_crate_01`,
-  `old_military_crate`, `Barrel_01`, `ammo_box`, `concrete_road_barrier`,
-  `metal_jerrycan`, `plastic_crate_01`)
-- Arme « Assault Rifle » : **Quaternius** — **CC0**, via
-  [Poly Pizza](https://poly.pizza/m/Bgvuu4CUMV) (archive Google Poly)
+- Textures, HDRI, props : [Poly Haven](https://polyhaven.com) — **CC0**
+- Arme « M4 Carbine » (pièces nommées Mag/Bolt/ChargingHandle/…) :
+  **AdamKokrito** — **CC-BY 3.0**, via
+  [Poly Pizza](https://poly.pizza/m/vx8dQfkzNM) (archive Google Poly)
 - Drone « Drone » : **NateGazzard** — **CC-BY 3.0**, via
-  [Poly Pizza](https://poly.pizza/m/DNbUoMtG3H) (archive Google Poly)
+  [Poly Pizza](https://poly.pizza/m/DNbUoMtG3H)
 
 ## Pistes d'évolution
 
-- Modèles d'arme/drone **photoreal scannés** (les modèles Poly Pizza sont
-  low-poly stylés — un scan 4K changerait encore la donne, mais les
-  licences CC0 sont rares pour les armes).
-- Animations squelettiques (rechargement animé sur le modèle, rotors
-  avec motion blur).
-- Ennemis avec IA, armes interchangeables (data-driven), level design.
-- Textures/modèles 2K-4K, parallax mapping.
+- Autres armes via le système data-driven (pistolet, shotgun, DMR…) —
+  profils audio déjà prêts.
+- Animations squelettiques (mains sur l'arme, rechargement tactique /
+  à vide différenciés).
+- Modèles photoréal scannés (les modèles Poly Pizza sont low-poly stylés).
+- Ennemis avec IA, level design, textures 2K-4K.

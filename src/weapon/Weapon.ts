@@ -8,43 +8,48 @@ import { AudioEngine } from '../audio/AudioEngine';
 import { Hud } from '../ui/Hud';
 import { flashTexture } from '../world/textures';
 import { GameAssets } from '../world/assets';
+import { WeaponConfig } from './WeaponConfig';
+import { WeaponRig } from './WeaponRig';
 
 const BASE_POS = new THREE.Vector3();
+const ZERO = new THREE.Vector3();
+const TMP_OFFSET = new THREE.Vector3();
 
 /**
- * Arme à feu hitscan avec viewmodel = modèle GLB (carabine style M4,
- * Poly Pizza / Google Poly, CC0), normalisé automatiquement :
- * axe le plus long → canon vers -Z, longueur 0.72 m, centré sur la
- * poignée. Recul à ressort, dispersion cumulative, visée ADS (clic
- * droit), rechargement animé, flash de bouche (mesh + lumière) posé
- * à l'extrémité du canon calculée depuis la bounding box.
+ * Arme à feu générique pilotée par une WeaponConfig (data-driven) :
+ * viewmodel via WeaponRig (modèle GLB normalisé, pièces animables),
+ * tir hitscan, recul à ressort, ADS, et timeline de reload animée :
+ * chargeur qui tombe puis rentre, poignée de culasse tirée et relâchée,
+ * culasse qui cycle à chaque tir et reste ouverte à vide.
+ *
+ * Pour ajouter une arme : nouvelle entrée dans WEAPONS + modèle GLB.
  */
 export class Weapon {
   readonly group = new THREE.Group();
 
-  private readonly magSize = 30;
-  private ammo = 30;
-  private reserve = 180;
+  private readonly rig: WeaponRig;
+  private ammo: number;
+  private reserve: number;
   private cooldown = 0;
   private reloadTimer = 0;
-  private readonly reloadDuration = 1.9;
+  private reloadElapsed = 0;
   private recoil = 0;
   private recoilVelocity = 0;
   private adsT = 0;
   private flashTimer = 0;
   private spread = 0;
   private time = 0;
-  private prevReloadKey = false;
 
   private readonly muzzle = new THREE.Object3D();
   private flashMesh!: THREE.Mesh;
   private flashLight!: THREE.PointLight;
   private readonly raycaster = new THREE.Raycaster();
 
-  private readonly hipPosition = new THREE.Vector3(0.32, -0.28, -0.62);
-  private readonly adsPosition = new THREE.Vector3(0, -0.21, -0.5);
+  private readonly hipPosition: THREE.Vector3;
+  private readonly adsPosition: THREE.Vector3;
 
   constructor(
+    private readonly config: WeaponConfig,
     private readonly camera: THREE.PerspectiveCamera,
     private readonly input: Input,
     private readonly player: Player,
@@ -53,59 +58,33 @@ export class Weapon {
     private readonly effects: Effects,
     private readonly audio: AudioEngine,
     private readonly hud: Hud,
-    private readonly assets: GameAssets,
+    assets: GameAssets,
   ) {
-    this.buildModel();
-    this.group.position.copy(this.hipPosition);
-    this.camera.add(this.group);
-    this.hud.setAmmo(this.ammo, this.reserve);
-  }
+    this.ammo = config.magSize;
+    this.reserve = config.reserveMax;
+    this.hipPosition = new THREE.Vector3(...config.hipPosition);
+    this.adsPosition = new THREE.Vector3(...config.adsPosition);
 
-  private buildModel(): void {
-    const proto = this.assets.models['weapon_m4'];
-
-    if (proto) {
-      const model = proto.clone(true);
-
-      // 1) Orientation : l'axe le plus long devient l'axe du canon (-Z)
-      let box = new THREE.Box3().setFromObject(model);
-      let size = box.getSize(new THREE.Vector3());
-      const longest =
-        size.x >= size.y && size.x >= size.z ? 'x' : size.y >= size.z ? 'y' : 'z';
-      if (longest === 'x') model.rotation.y = Math.PI / 2;
-      else if (longest === 'y') model.rotation.x = -Math.PI / 2;
-      model.updateMatrixWorld(true);
-
-      // 2) Échelle : longueur totale 0.72 m
-      box = new THREE.Box3().setFromObject(model);
-      size = box.getSize(new THREE.Vector3());
-      model.scale.setScalar(0.72 / Math.max(size.x, size.y, size.z));
-      model.updateMatrixWorld(true);
-
-      // 3) Centrage sur l'origine + léger recul vers la caméra (prise en main)
-      box = new THREE.Box3().setFromObject(model);
-      const center = box.getCenter(new THREE.Vector3());
-      model.position.set(-center.x, -center.y, -center.z + 0.06);
-      model.updateMatrixWorld(true);
-
-      box = new THREE.Box3().setFromObject(model);
-      this.group.add(model);
-
-      // 4) Bouche du canon : extrémité avant (-Z), hauteur médiane du modèle
-      this.muzzle.position.set(0, (box.min.y + box.max.y) / 2, box.min.z - 0.01);
-    } else {
-      console.warn('[Weapon] Modèle weapon_m4 manquant — placeholder');
-      const placeholder = new THREE.Mesh(
-        new THREE.BoxGeometry(0.07, 0.1, 0.5),
-        new THREE.MeshStandardMaterial({ color: 0x333333 }),
+    // Modèle (ou placeholder box si absent) → rig normalisé
+    let model = assets.models[config.modelKey];
+    if (!model) {
+      console.warn(`[Weapon] Modèle "${config.modelKey}" manquant — placeholder`);
+      const g = new THREE.Group();
+      g.add(
+        new THREE.Mesh(
+          new THREE.BoxGeometry(0.07, 0.12, 0.5),
+          new THREE.MeshStandardMaterial({ color: 0x343a42 }),
+        ),
       );
-      this.group.add(placeholder);
-      this.muzzle.position.set(0, 0, -0.3);
+      model = g;
     }
+    this.rig = WeaponRig.fromModel(model, { targetLength: config.targetLength });
+    this.group.add(this.rig.root);
 
+    // Bouche du canon + flash
+    this.muzzle.position.copy(this.rig.muzzlePosition);
     this.group.add(this.muzzle);
 
-    // Flash de bouche (mesh + lumière)
     this.flashMesh = new THREE.Mesh(
       new THREE.PlaneGeometry(0.16, 0.16),
       new THREE.MeshBasicMaterial({
@@ -123,6 +102,10 @@ export class Weapon {
     this.flashLight = new THREE.PointLight(0xffb066, 0, 4, 2);
     this.flashLight.position.copy(this.muzzle.position);
     this.group.add(this.flashLight);
+
+    this.group.position.copy(this.hipPosition);
+    this.camera.add(this.group);
+    this.hud.setAmmo(this.ammo, this.reserve);
   }
 
   update(dt: number, active: boolean): void {
@@ -130,44 +113,45 @@ export class Weapon {
     this.cooldown = Math.max(this.cooldown - dt, 0);
     this.spread = Math.max(this.spread - dt * 0.05, 0);
 
-    // --- Visée ADS (clic droit) ---
+    // --- Visée ADS ---
     const wantAds = active && this.input.rightDown && this.reloadTimer <= 0;
     this.adsT = THREE.MathUtils.damp(this.adsT, wantAds ? 1 : 0, 12, dt);
-    const fov = THREE.MathUtils.lerp(75, 52, this.adsT);
+    const fov = THREE.MathUtils.lerp(this.config.hipFov, this.config.adsFov, this.adsT);
     if (Math.abs(this.camera.fov - fov) > 0.01) {
       this.camera.fov = fov;
       this.camera.updateProjectionMatrix();
     }
     this.hud.setCrosshairVisible(this.adsT < 0.6);
 
-    // --- Rechargement ---
+    // --- Rechargement : progression et timeline d'animation ---
     let reloadDip = 0;
     if (this.reloadTimer > 0) {
       this.reloadTimer -= dt;
-      const progress = 1 - Math.max(this.reloadTimer, 0) / this.reloadDuration;
-      reloadDip = Math.sin(progress * Math.PI);
-      if (this.reloadTimer <= 0) {
-        const taken = Math.min(this.magSize - this.ammo, this.reserve);
-        this.ammo += taken;
-        this.reserve -= taken;
-        this.hud.setAmmo(this.ammo, this.reserve);
-        this.hud.setReloading(false);
-      }
+      this.reloadElapsed += dt;
+      const p = Math.min(this.reloadElapsed / this.config.reloadDuration, 1);
+      reloadDip = Math.sin(p * Math.PI);
+      this.animateReload(p);
+      if (this.reloadTimer <= 0) this.finishReload();
     }
 
-    // --- Tir (automatique) & reload manuel ---
-    if (active && this.input.mouseDown && this.cooldown <= 0 && this.reloadTimer <= 0) {
+    // --- Tir ---
+    const mouseDown = active && this.input.mouseDown;
+    const clickEdge = this.input.consumeClick();
+    const triggerPulled = active && (this.config.auto ? mouseDown : clickEdge);
+    if (triggerPulled && this.cooldown <= 0 && this.reloadTimer <= 0) {
       if (this.ammo > 0) this.shoot();
       else this.startReload();
     }
-    const reloadKey = active && this.input.keys.has('KeyR');
-    if (reloadKey && !this.prevReloadKey) this.startReload();
-    this.prevReloadKey = reloadKey;
+    // Rechargement manuel (appui lattché : jamais perdu, même à bas fps)
+    if (active && this.input.consumePressed('KeyR')) this.startReload();
 
     // --- Recul : ressort amorti ---
     this.recoilVelocity += (0 - this.recoil) * 120 * dt;
     this.recoilVelocity *= Math.exp(-14 * dt);
     this.recoil += this.recoilVelocity * dt;
+
+    // --- Culasse : suit le recul, reste ouverte à vide ---
+    this.animateBolt();
 
     // --- Flash de bouche ---
     if (this.flashTimer > 0) {
@@ -178,7 +162,7 @@ export class Weapon {
       }
     }
 
-    // --- Pose de l'arme : base + ADS + sway + bob + recul + reload ---
+    // --- Pose de l'arme : base + ADS + sway + bob + recul + tilt reload ---
     BASE_POS.lerpVectors(this.hipPosition, this.adsPosition, this.adsT);
     const swayX = Math.sin(this.time * 1.4) * 0.004 + Math.sin(this.time * 0.7) * 0.003;
     const swayY = Math.cos(this.time * 1.1) * 0.003;
@@ -188,29 +172,114 @@ export class Weapon {
     const bobX = Math.cos(this.time * 9) * 0.012 * bob * bobScale;
     const bobY = Math.abs(Math.sin(this.time * 9)) * 0.01 * bob * bobScale;
 
+    // Pose de reload : rotation.x NÉGATIVE = canon qui plonge ET puits de
+    // chargeur qui pivote vers le joueur (pose classique FPS) — le chargeur
+    // qui tombe reste ainsi dans le champ de la caméra.
     this.group.position.set(
-      BASE_POS.x + swayX + bobX,
-      BASE_POS.y + swayY + bobY - reloadDip * 0.14,
+      BASE_POS.x + swayX + bobX - reloadDip * 0.1,
+      BASE_POS.y + swayY + bobY - reloadDip * 0.02,
       BASE_POS.z + this.recoil * 0.05,
     );
     this.group.rotation.set(
-      this.recoil * 0.1 + reloadDip * 0.35,
-      swayX * 2,
-      reloadDip * 0.7,
+      this.recoil * 0.1 - reloadDip * 0.5,
+      swayX * 2 + reloadDip * 0.15,
+      reloadDip * 0.3,
     );
 
     // Crosshair dynamique selon la dispersion
     this.hud.setSpread(6 + this.spread * 900 + (1 - this.adsT) * 4);
   }
 
+  /**
+   * Timeline de reload (p = progression 0..1) :
+   * - 0.00-0.18 : chargeur en place, arme qui bascule
+   * - 0.18-0.40 : le chargeur tombe (accélération gravitaire)
+   * - 0.40-0.46 : chargeur invisible (nouveau sort de la poche)
+   * - 0.46-0.72 : le nouveau chargeur remonte dans le puits
+   * - 0.72-0.80 : claquement de mise en place (léger overshoot)
+   * - 0.80-1.00 : poignée de culasse tirée puis relâchée (la culasse suit)
+   */
+  private animateReload(p: number): void {
+    const mag = this.rig.parts.mag;
+    if (mag) {
+      if (p < 0.18) {
+        mag.visible = true;
+        this.rig.setPartOffset(mag, ZERO);
+      } else if (p < 0.4) {
+        // Chute du chargeur (ease-in quadratique = gravité)
+        const k = (p - 0.18) / 0.22;
+        const e = k * k;
+        mag.visible = true;
+        TMP_OFFSET.set(0, -0.5 * e, 0.06 * e);
+        this.rig.setPartOffset(mag, TMP_OFFSET);
+      } else if (p < 0.46) {
+        mag.visible = false;
+      } else if (p < 0.72) {
+        // Remontée du nouveau chargeur (ease-out cubique)
+        const k = (p - 0.46) / 0.26;
+        const e = 1 - Math.pow(1 - k, 3);
+        mag.visible = true;
+        TMP_OFFSET.set(0, -0.5 * (1 - e), 0.06 * (1 - e));
+        this.rig.setPartOffset(mag, TMP_OFFSET);
+      } else if (p < 0.8) {
+        // Claquement de mise en place (overshoot)
+        const k = (p - 0.72) / 0.08;
+        mag.visible = true;
+        TMP_OFFSET.set(0, Math.sin(k * Math.PI) * 0.015, 0);
+        this.rig.setPartOffset(mag, TMP_OFFSET);
+      } else {
+        mag.visible = true;
+        this.rig.setPartOffset(mag, ZERO);
+      }
+    }
+
+    // Poignée de culasse + culasse en fin de reload
+    const chargingHandle = this.rig.parts.chargingHandle;
+    const bolt = this.rig.parts.bolt;
+    if (p >= 0.8) {
+      const k = (p - 0.8) / 0.2;
+      // Traction (0→0.45), maintenu (0.45→0.65), relâchement (0.65→1)
+      let pull: number;
+      if (k < 0.45) pull = k / 0.45;
+      else if (k < 0.65) pull = 1;
+      else pull = 1 - (k - 0.65) / 0.35;
+      TMP_OFFSET.set(0, 0, 0.07 * pull);
+      this.rig.setPartOffset(chargingHandle, TMP_OFFSET);
+      TMP_OFFSET.set(0, 0, 0.05 * pull);
+      this.rig.setPartOffset(bolt, TMP_OFFSET);
+    } else if (chargingHandle) {
+      this.rig.setPartOffset(chargingHandle, ZERO);
+    }
+  }
+
+  /** Culasse : cycle avec le recul au tir, reste ouverte quand le chargeur est vide. */
+  private animateBolt(): void {
+    const bolt = this.rig.parts.bolt;
+    if (!bolt) return;
+    const p = this.reloadTimer > 0 ? this.reloadElapsed / this.config.reloadDuration : 0;
+    if (this.reloadTimer > 0 && p >= 0.8) return; // géré par animateReload
+    if (this.ammo === 0 && this.reloadTimer <= 0) {
+      // Culasse ouverte (bolt hold-open) en attendant le reload
+      TMP_OFFSET.set(0, 0, 0.05);
+      this.rig.setPartOffset(bolt, TMP_OFFSET);
+    } else {
+      TMP_OFFSET.set(0, 0, this.recoil * 0.045);
+      this.rig.setPartOffset(bolt, TMP_OFFSET);
+    }
+  }
+
   private shoot(): void {
+    const c = this.config;
     this.ammo--;
-    this.cooldown = 0.095;
-    this.recoilVelocity += 6;
-    this.spread = Math.min(this.spread + 0.0045, 0.028);
-    this.player.addRecoil(0.0045 + Math.random() * 0.002, (Math.random() - 0.5) * 0.003);
+    this.cooldown = c.fireInterval;
+    this.recoilVelocity += c.recoilKick;
+    this.spread = Math.min(this.spread + c.spreadPerShot, c.maxSpread);
+    this.player.addRecoil(
+      c.recoilPitch + Math.random() * c.recoilPitch * 0.4,
+      (Math.random() - 0.5) * c.recoilYaw,
+    );
     this.hud.setAmmo(this.ammo, this.reserve);
-    this.audio.gunshot();
+    this.audio.gunshot(c.sound);
 
     // Flash de bouche
     this.flashTimer = 0.05;
@@ -244,7 +313,7 @@ export class Weapon {
       endPoint = hit.point.clone();
       const drone = this.targets.findDrone(hit.object);
       if (drone) {
-        const destroyed = this.targets.hit(drone, 34);
+        const destroyed = this.targets.hit(drone, c.damage);
         this.hud.hitmarker(destroyed);
       } else if (hit.face) {
         const normal = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
@@ -256,21 +325,54 @@ export class Weapon {
   }
 
   private startReload(): void {
-    if (this.reloadTimer > 0 || this.ammo >= this.magSize || this.reserve <= 0) return;
-    this.reloadTimer = this.reloadDuration;
+    if (this.reloadTimer > 0 || this.ammo >= this.config.magSize || this.reserve <= 0) return;
+    this.reloadTimer = this.config.reloadDuration;
+    this.reloadElapsed = 0;
     this.hud.setReloading(true);
-    this.audio.reload();
+    this.audio.reloadSequence(this.config.reloadDuration);
+  }
+
+  private finishReload(): void {
+    const taken = Math.min(this.config.magSize - this.ammo, this.reserve);
+    this.ammo += taken;
+    this.reserve -= taken;
+    this.hud.setAmmo(this.ammo, this.reserve);
+    this.hud.setReloading(false);
+    this.rig.resetParts();
   }
 
   reset(): void {
-    this.ammo = this.magSize;
-    this.reserve = 180;
+    this.ammo = this.config.magSize;
+    this.reserve = this.config.reserveMax;
     this.reloadTimer = 0;
+    this.reloadElapsed = 0;
     this.recoil = 0;
     this.recoilVelocity = 0;
     this.spread = 0;
     this.adsT = 0;
+    this.rig.resetParts();
     this.hud.setAmmo(this.ammo, this.reserve);
     this.hud.setReloading(false);
+  }
+
+  /** État de debug (tests headless, debugging) — ne pas utiliser en gameplay. */
+  getDebugState(): Record<string, unknown> {
+    const mag = this.rig.parts.mag;
+    const magRest = mag ? this.rig.restPositions.get(mag) : undefined;
+    return {
+      ammo: this.ammo,
+      reserve: this.reserve,
+      reloading: this.reloadTimer > 0,
+      reloadProgress:
+        this.reloadTimer > 0 ? this.reloadElapsed / this.config.reloadDuration : 0,
+      magVisible: mag ? mag.visible : null,
+      magOffsetY: mag && magRest ? +(mag.position.y - magRest.y).toFixed(4) : null,
+      boltOffsetZ: this.rig.parts.bolt
+        ? +(
+            this.rig.parts.bolt.position.z -
+            (this.rig.restPositions.get(this.rig.parts.bolt)?.z ?? 0)
+          ).toFixed(4)
+        : null,
+    };
   }
 }

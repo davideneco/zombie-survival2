@@ -71,12 +71,12 @@ function prepareModel(model: THREE.Group): void {
   });
 }
 
-/** Les matériaux du GLB d'arme sont quasi noirs : on les éclaircit et on règle le PBR. */
+/** Les matériaux du GLB d'arme sont sombres : on les éclaircit et on règle le PBR. */
 function enhanceWeaponMaterials(model: THREE.Group): void {
   const colors: Record<string, number> = {
-    Main: 0x4a515a,
-    MainDark: 0x2e333a,
-    MainLight: 0x626a75,
+    Primary: 0x343a42,
+    Secondary: 0x4e555e,
+    Highlight: 0x7e8792,
   };
   model.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
@@ -86,9 +86,9 @@ function enhanceWeaponMaterials(model: THREE.Group): void {
       const std = mat as THREE.MeshStandardMaterial;
       const c = colors[std.name];
       if (c !== undefined) std.color.setHex(c);
-      std.metalness = 0.55;
-      std.roughness = 0.45;
-      std.envMapIntensity = 1.5;
+      std.metalness = 0.6;
+      std.roughness = 0.42;
+      std.envMapIntensity = 1.4;
     }
   });
 }

@@ -17,7 +17,10 @@ async function boot(): Promise<void> {
       }
     });
 
-    await Game.create(canvas, assets);
+    await Game.create(canvas, assets).then((game) => {
+      // Handle de debug pour les tests headless / la console
+      (window as unknown as Record<string, unknown>).__game = game;
+    });
     if (button) button.disabled = false;
   } catch (err) {
     console.error(err);

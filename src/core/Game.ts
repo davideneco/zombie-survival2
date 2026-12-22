@@ -9,6 +9,7 @@ import { Targets } from '../game/Targets';
 import { AudioEngine } from '../audio/AudioEngine';
 import { Hud } from '../ui/Hud';
 import { GameAssets } from '../world/assets';
+import { WEAPONS } from '../weapon/WeaponConfig';
 
 type GameState = 'menu' | 'playing' | 'paused' | 'ended';
 
@@ -105,6 +106,7 @@ export class Game {
     );
     this.player = new Player(this.camera, this.input, this.level);
     this.weapon = new Weapon(
+      WEAPONS.m4,
       this.camera,
       this.input,
       this.player,
@@ -228,5 +230,17 @@ export class Game {
     this.camera.aspect = window.innerWidth / window.innerHeight;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(window.innerWidth, window.innerHeight);
+  }
+
+  /** État de debug (tests headless, debugging) — exposé via window.__game. */
+  getDebugState(): Record<string, unknown> {
+    return {
+      state: this.state,
+      score: this.score,
+      timeLeft: +this.timeLeft.toFixed(2),
+      keys: [...this.input.keys],
+      locked: this.input.locked,
+      weapon: this.weapon.getDebugState(),
+    };
   }
 }

@@ -7,22 +7,24 @@ export class Input {
   onLockChange: (locked: boolean) => void = () => {};
   onLockError: () => void = () => {};
 
+  /** Appuis "lattchés" : mémorisés jusqu'à consommation (pas de perte à bas fps). */
+  private readonly pressed = new Set<string>();
+  private mousePressed = false;
+
   private dx = 0;
   private dy = 0;
 
   constructor(private readonly canvas: HTMLCanvasElement) {
     window.addEventListener('keydown', (e) => {
+      if (!this.locked) return;
       this.keys.add(e.code);
+      if (!e.repeat) this.pressed.add(e.code);
       if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
         e.preventDefault();
       }
     });
     window.addEventListener('keyup', (e) => this.keys.delete(e.code));
-    window.addEventListener('blur', () => {
-      this.keys.clear();
-      this.mouseDown = false;
-      this.rightDown = false;
-    });
+    window.addEventListener('blur', () => this.releaseAll());
 
     document.addEventListener('mousemove', (e) => {
       if (!this.locked) return;
@@ -31,7 +33,10 @@ export class Input {
     });
     document.addEventListener('mousedown', (e) => {
       if (!this.locked) return;
-      if (e.button === 0) this.mouseDown = true;
+      if (e.button === 0) {
+        this.mouseDown = true;
+        this.mousePressed = true;
+      }
       if (e.button === 2) this.rightDown = true;
     });
     document.addEventListener('mouseup', (e) => {
@@ -42,14 +47,18 @@ export class Input {
 
     document.addEventListener('pointerlockchange', () => {
       this.locked = document.pointerLockElement === this.canvas;
-      if (!this.locked) {
-        this.mouseDown = false;
-        this.rightDown = false;
-        this.keys.clear();
-      }
+      if (!this.locked) this.releaseAll();
       this.onLockChange(this.locked);
     });
     document.addEventListener('pointerlockerror', () => this.onLockError());
+  }
+
+  private releaseAll(): void {
+    this.keys.clear();
+    this.pressed.clear();
+    this.mouseDown = false;
+    this.mousePressed = false;
+    this.rightDown = false;
   }
 
   consumeMouseDelta(): { x: number; y: number } {
@@ -57,6 +66,20 @@ export class Input {
     this.dx = 0;
     this.dy = 0;
     return d;
+  }
+
+  /** Consomme un appui de touche (edge-latch) : true une seule fois par appui. */
+  consumePressed(code: string): boolean {
+    if (!this.pressed.has(code)) return false;
+    this.pressed.delete(code);
+    return true;
+  }
+
+  /** Consomme un clic gauche (edge-latch) : true une seule fois par clic. */
+  consumeClick(): boolean {
+    if (!this.mousePressed) return false;
+    this.mousePressed = false;
+    return true;
   }
 
   requestLock(): void {
