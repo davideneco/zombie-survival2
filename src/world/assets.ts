@@ -12,14 +12,13 @@ export interface PBRSet {
 export interface GameAssets {
   floor: PBRSet;
   wall: PBRSet;
-  gunMetal: PBRSet;
   hdri: THREE.Texture;
-  /** Prototypes de modèles glTF (clonés par le niveau). */
+  /** Prototypes de modèles (clonés par le niveau, l'arme et les cibles). */
   models: Record<string, THREE.Group>;
 }
 
 interface TextureDef {
-  key: 'floor' | 'wall' | 'gunMetal';
+  key: 'floor' | 'wall';
   id: string;
   repeat: [number, number];
 }
@@ -28,15 +27,13 @@ interface TextureDef {
  * Textures du jeu. Les repeats sont réglés par matériau :
  * - floor : tuile de 2 m sur un plan de 80 m → repeat 40
  * - wall  : repeat 1, la densité est gérée par boxUV() sur la géométrie
- * - gunMetal : viewmodel, petites surfaces → repeat 3
  */
 const TEXTURE_DEFS: TextureDef[] = [
   { key: 'floor', id: 'concrete_floor_worn_001', repeat: [40, 40] },
   { key: 'wall', id: 'concrete_wall_005', repeat: [1, 1] },
-  { key: 'gunMetal', id: 'metal_plate_02', repeat: [3, 3] },
 ];
 
-/** Modèles glTF scannés (Poly Haven CC0, 1K). */
+/** Modèles glTF scannés Poly Haven (CC0, 1K). */
 const MODEL_IDS = [
   'wooden_crate_01',
   'old_military_crate',
@@ -47,12 +44,73 @@ const MODEL_IDS = [
   'plastic_crate_01',
 ];
 
+/** Modèles GLB (Poly Pizza / archive Google Poly) : arme et drone. */
+const GLB_MODELS: Record<string, string> = {
+  weapon_m4: '/assets/models/weapon_m4/weapon_m4.glb',
+  drone_quad: '/assets/models/drone_quad/drone_quad.glb',
+};
+
 const HDRI_URL = '/assets/hdri/kloofendal_48d_partly_cloudy_puresky_1k.hdr';
 const MAX_ANISOTROPY = 8;
 
+/** Ombres + anisotropie sur tous les meshes d'un modèle. */
+function prepareModel(model: THREE.Group): void {
+  model.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    for (const mat of materials) {
+      const std = mat as THREE.MeshStandardMaterial;
+      for (const slot of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap'] as const) {
+        const tex = std[slot];
+        if (tex) tex.anisotropy = MAX_ANISOTROPY;
+      }
+    }
+  });
+}
+
+/** Les matériaux du GLB d'arme sont quasi noirs : on les éclaircit et on règle le PBR. */
+function enhanceWeaponMaterials(model: THREE.Group): void {
+  const colors: Record<string, number> = {
+    Main: 0x4a515a,
+    MainDark: 0x2e333a,
+    MainLight: 0x626a75,
+  };
+  model.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    for (const mat of materials) {
+      const std = mat as THREE.MeshStandardMaterial;
+      const c = colors[std.name];
+      if (c !== undefined) std.color.setHex(c);
+      std.metalness = 0.55;
+      std.roughness = 0.45;
+      std.envMapIntensity = 1.5;
+    }
+  });
+}
+
+/** PBR du drone : métal peint, reflections HDRI discrètes. */
+function enhanceDroneMaterials(model: THREE.Group): void {
+  model.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    for (const mat of materials) {
+      const std = mat as THREE.MeshStandardMaterial;
+      std.metalness = 0.35;
+      std.roughness = 0.55;
+      std.envMapIntensity = 1.0;
+    }
+  });
+}
+
 /**
- * Charge tous les assets du jeu (textures PBR, HDRI, modèles glTF) avec
- * une progression. À appeler avant de construire la Game.
+ * Charge tous les assets du jeu (textures PBR, HDRI, modèles glTF/GLB)
+ * avec une progression. À appeler avant de construire la Game.
  */
 export async function loadAssets(onProgress?: (ratio: number) => void): Promise<GameAssets> {
   const manager = new THREE.LoadingManager();
@@ -113,32 +171,27 @@ export async function loadAssets(onProgress?: (ratio: number) => void): Promise<
   const modelJobs = MODEL_IDS.map(async (id) => {
     const gltf = await gltfLoader.loadAsync(`/assets/models/${id}/${id}_1k.gltf`);
     const model = gltf.scene;
-    model.traverse((obj) => {
-      const mesh = obj as THREE.Mesh;
-      if (!mesh.isMesh) return;
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-      for (const mat of materials) {
-        const std = mat as THREE.MeshStandardMaterial;
-        for (const slot of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap'] as const) {
-          const tex = std[slot];
-          if (tex) tex.anisotropy = MAX_ANISOTROPY;
-        }
-      }
-    });
+    prepareModel(model);
     models[id] = model;
   });
 
+  const glbJobs = Object.entries(GLB_MODELS).map(async ([key, url]) => {
+    const gltf = await gltfLoader.loadAsync(url);
+    const model = gltf.scene;
+    prepareModel(model);
+    if (key === 'weapon_m4') enhanceWeaponMaterials(model);
+    if (key === 'drone_quad') enhanceDroneMaterials(model);
+    models[key] = model;
+  });
+
   const [, hdri] = await Promise.all([
-    Promise.all([...textureJobs, ...modelJobs]),
+    Promise.all([...textureJobs, ...modelJobs, ...glbJobs]),
     hdriPromise,
   ]);
 
   return {
     floor: sets.floor!,
     wall: sets.wall!,
-    gunMetal: sets.gunMetal!,
     hdri,
     models,
   };

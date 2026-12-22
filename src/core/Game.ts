@@ -47,7 +47,8 @@ export class Game {
   static async create(canvas: HTMLCanvasElement, assets: GameAssets): Promise<Game> {
     const renderer = new THREE.WebGPURenderer({
       canvas,
-      antialias: true,
+      // pas d'antialias ici : le sample count du renderer est hérité par
+      // les PassNode (conflit avec le TRAA) — l'AA est assuré par le TRAA
       powerPreference: 'high-performance',
     });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
@@ -88,15 +89,19 @@ export class Game {
 
     // Lumière de remplissage du viewmodel : portée courte (~3 m) pour
     // n éclairir que l'arme proche de la caméra, pas le niveau.
-    const viewmodelFill = new THREE.PointLight(0xfff4e6, 2.5, 3, 2);
+    const viewmodelFill = new THREE.PointLight(0xfff4e6, 4.0, 3, 2);
     viewmodelFill.position.set(0.25, 0.15, 0.3);
     this.camera.add(viewmodelFill);
 
     this.input = new Input(canvas);
     this.level = new Level(this.scene, assets);
     this.effects = new Effects(this.scene, this.camera);
-    this.targets = new Targets(this.scene, this.effects, this.audio, (pts) =>
-      this.addScore(pts),
+    this.targets = new Targets(
+      this.scene,
+      this.effects,
+      this.audio,
+      (pts) => this.addScore(pts),
+      assets,
     );
     this.player = new Player(this.camera, this.input, this.level);
     this.weapon = new Weapon(

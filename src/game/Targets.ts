@@ -1,16 +1,21 @@
 import * as THREE from 'three/webgpu';
 import { Effects } from '../weapon/Effects';
 import { AudioEngine } from '../audio/AudioEngine';
+import { GameAssets } from '../world/assets';
 
 export interface Drone {
   group: THREE.Group;
-  body: THREE.Mesh;
-  ring: THREE.Mesh;
+  /** Matériaux clonés par drone (flash de touche individuel). */
+  mats: THREE.MeshStandardMaterial[];
+  /** Pivots de rotors (rotation sur place). */
+  rotors: THREE.Object3D[];
+  eye: THREE.Mesh | null;
   hp: number;
   alive: boolean;
   respawnTimer: number;
   flash: number;
   base: THREE.Vector3;
+  prevPos: THREE.Vector3;
   phase: number;
   orbitRadius: number;
   orbitSpeed: number;
@@ -18,9 +23,10 @@ export interface Drone {
 }
 
 /**
- * Cibles mobiles : drones métalliques avec anneau émissif cyan qui
- * patrouillent en orbite. 3 impacts pour détruire (100 PV, 34 dégâts
- * par balle), respawn aléatoire après 2,5 s.
+ * Cibles mobiles : drones quadcopter (modèle GLB Poly Pizza / Google
+ * Poly, CC-BY 3.0) avec rotors animés, œil émissif rouge et orientation
+ * dans la direction de patrouille. 3 impacts pour détruire (100 PV,
+ * 34 dégâts par balle), respawn aléatoire après 2,5 s.
  */
 export class Targets {
   readonly group = new THREE.Group();
@@ -31,62 +37,90 @@ export class Targets {
     private readonly effects: Effects,
     private readonly audio: AudioEngine,
     private readonly onScore: (points: number) => void,
+    assets: GameAssets,
   ) {
-    const bodyGeo = new THREE.SphereGeometry(0.28, 24, 18);
-    const ringGeo = new THREE.TorusGeometry(0.4, 0.022, 10, 40);
-    const eyeGeo = new THREE.SphereGeometry(0.07, 12, 10);
+    const proto = assets.models['drone_quad'];
+    const eyeGeo = new THREE.SphereGeometry(0.035, 12, 10);
 
     for (let i = 0; i < 6; i++) {
       const group = new THREE.Group();
+      const mats: THREE.MeshStandardMaterial[] = [];
+      const rotors: THREE.Object3D[] = [];
+      let eye: THREE.Mesh | null = null;
 
-      const body = new THREE.Mesh(
-        bodyGeo,
-        new THREE.MeshStandardMaterial({
-          color: 0x9aa0a8,
-          metalness: 0.9,
-          roughness: 0.28,
-          emissive: 0x000000,
-        }),
-      );
-      body.castShadow = true;
-      group.add(body);
+      if (proto) {
+        const model = proto.clone(true);
 
-      const eye = new THREE.Mesh(
-        eyeGeo,
-        new THREE.MeshStandardMaterial({
-          color: 0x220000,
-          emissive: 0xff2222,
-          emissiveIntensity: 3,
-        }),
-      );
-      eye.position.set(0, 0, 0.26);
-      group.add(eye);
+        // Matériaux clonés par drone (flash de touche individuel)
+        model.traverse((o) => {
+          const mesh = o as THREE.Mesh;
+          if (mesh.isMesh) {
+            mesh.castShadow = true;
+            mesh.receiveShadow = true;
+            mesh.material = (mesh.material as THREE.Material).clone();
+            mats.push(mesh.material as THREE.MeshStandardMaterial);
+          }
+        });
 
-      const ring = new THREE.Mesh(
-        ringGeo,
-        new THREE.MeshStandardMaterial({
-          color: 0x062a33,
-          emissive: 0x25d7ff,
-          emissiveIntensity: 2.2,
-          metalness: 0.6,
-          roughness: 0.4,
-        }),
-      );
-      ring.rotation.x = Math.PI / 2;
-      group.add(ring);
+        // Échelle : plus grande dimension → 1.0 m, centré sur l'origine
+        let box = new THREE.Box3().setFromObject(model);
+        let size = box.getSize(new THREE.Vector3());
+        model.scale.setScalar(1.0 / Math.max(size.x, size.y, size.z));
+        model.updateMatrixWorld(true);
+        box = new THREE.Box3().setFromObject(model);
+        const center = box.getCenter(new THREE.Vector3());
+        model.position.set(-center.x, -center.y, -center.z);
+        model.updateMatrixWorld(true);
+        box = new THREE.Box3().setFromObject(model);
+
+        // Rotors : pivot au centre de chaque rotor pour tourner sur place.
+        // Les nœuds rotor du GLB sont à l'origine avec leur géométrie en
+        // coordonnées monde — on les replace dans un pivot centré.
+        const rotorNodes: THREE.Object3D[] = [];
+        model.traverse((o) => {
+          if (/rotor/i.test(o.name)) rotorNodes.push(o);
+        });
+        const inv = new THREE.Matrix4().copy(model.matrixWorld).invert();
+        for (const node of rotorNodes) {
+          const rb = new THREE.Box3().setFromObject(node);
+          const rc = rb.getCenter(new THREE.Vector3()).applyMatrix4(inv);
+          const pivot = new THREE.Group();
+          pivot.position.copy(rc);
+          node.position.set(-rc.x, -rc.y, -rc.z);
+          pivot.add(node);
+          model.add(pivot);
+          rotors.push(pivot);
+        }
+
+        group.add(model);
+
+        // Œil émissif rouge à l'avant (-Z)
+        eye = new THREE.Mesh(
+          eyeGeo,
+          new THREE.MeshStandardMaterial({
+            color: 0x220000,
+            emissive: 0xff2222,
+            emissiveIntensity: 4,
+          }),
+        );
+        eye.position.set(0, box.min.y + (box.max.y - box.min.y) * 0.45, box.min.z - 0.01);
+        group.add(eye);
+      }
 
       group.userData.droneIndex = i;
       this.group.add(group);
 
       const drone: Drone = {
         group,
-        body,
-        ring,
+        mats,
+        rotors,
+        eye,
         hp: 100,
         alive: true,
         respawnTimer: 0,
         flash: 0,
         base: new THREE.Vector3(),
+        prevPos: new THREE.Vector3(),
         phase: Math.random() * Math.PI * 2,
         orbitRadius: 2 + Math.random() * 4,
         orbitSpeed: 0.25 + Math.random() * 0.35,
@@ -106,6 +140,15 @@ export class Targets {
     drone.base.x = THREE.MathUtils.clamp(drone.base.x, -15, 15);
     drone.base.z = THREE.MathUtils.clamp(drone.base.z, -15, 15);
     drone.phase = Math.random() * Math.PI * 2;
+
+    // Position initiale immédiate (évite un saut de rotation au 1er frame)
+    const a = drone.phase;
+    drone.group.position.set(
+      drone.base.x + Math.cos(a) * drone.orbitRadius,
+      drone.hoverHeight,
+      drone.base.z + Math.sin(a) * drone.orbitRadius,
+    );
+    drone.prevPos.copy(drone.group.position);
   }
 
   reset(): void {
@@ -115,7 +158,7 @@ export class Targets {
       d.respawnTimer = 0;
       d.flash = 0;
       d.group.visible = true;
-      (d.body.material as THREE.MeshStandardMaterial).emissive.setHex(0x000000);
+      for (const m of d.mats) m.emissive.setHex(0x000000);
       this.placeDrone(d, true);
     }
   }
@@ -128,21 +171,35 @@ export class Targets {
           d.alive = true;
           d.hp = 100;
           d.group.visible = true;
+          for (const m of d.mats) m.emissive.setHex(0x000000);
           this.placeDrone(d);
         }
         continue;
       }
+
       const a = time * d.orbitSpeed + d.phase;
-      d.group.position.set(
-        d.base.x + Math.cos(a) * d.orbitRadius,
-        d.hoverHeight + Math.sin(time * 1.7 + d.phase) * 0.25,
-        d.base.z + Math.sin(a) * d.orbitRadius,
-      );
-      d.ring.rotation.z += dt * 2.5;
+      const nx = d.base.x + Math.cos(a) * d.orbitRadius;
+      const ny = d.hoverHeight + Math.sin(time * 1.7 + d.phase) * 0.25;
+      const nz = d.base.z + Math.sin(a) * d.orbitRadius;
+
+      // Orientation dans la direction de déplacement (plan horizontal)
+      const dx = nx - d.prevPos.x;
+      const dz = nz - d.prevPos.z;
+      if (dx * dx + dz * dz > 1e-6) {
+        d.group.rotation.y = Math.atan2(dx, dz);
+      }
+
+      d.group.position.set(nx, ny, nz);
+      d.prevPos.set(nx, ny, nz);
+
+      // Rotors
+      for (const r of d.rotors) r.rotation.y += dt * 45;
+
+      // Flash de touche (emissif rouge qui décroît)
       if (d.flash > 0) {
         d.flash -= dt;
-        const mat = d.body.material as THREE.MeshStandardMaterial;
-        mat.emissive.setRGB(Math.max(d.flash * 8, 0), 0.05, 0.05);
+        const k = Math.max(d.flash * 8, 0);
+        for (const m of d.mats) m.emissive.setRGB(k, 0.04, 0.04);
       }
     }
   }

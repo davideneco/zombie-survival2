@@ -13,28 +13,25 @@ import {
   vec2,
   vec3,
   vec4,
+  velocity,
 } from 'three/tsl';
 import { ao } from 'three/addons/tsl/display/GTAONode.js';
-import { denoise } from 'three/addons/tsl/display/DenoiseNode.js';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
+import { traa } from 'three/addons/tsl/display/TRAANode.js';
 
 /**
- * Post-processing TSL (fonctionne sur WebGPU ET sur le fallback WebGL2
- * du WebGPURenderer — les nodes sont compilés vers WGSL ou GLSL selon
- * le backend) :
+ * Post-processing TSL (WebGPU + fallback WebGL2 automatique) :
  *
- * 1. pre-pass MRT qui exporte les normales view-space (pour un GTAO précis)
- * 2. passe scène avec MSAA 4x (anti-aliasing)
- * 3. GTAO débruité, injecté dans le terme ambiant des matériaux via
+ * 1. pre-pass MRT : normales view-space + vélocité (GTAO et TRAA)
+ * 2. passe scène sans MSAA — l'anti-aliasing est assuré par le TRAA
+ * 3. TRAA (TRAANode) : anti-aliasing temporel + débruitage temporel
+ *    du GTAO (useTemporalFiltering)
+ * 4. GTAO injecté dans le terme indirect des matériaux via
  *    `builtinAOContext` — occlusion physiquement correcte
- * 4. bloom subtil (émissifs, reflets du soleil, flash de bouche)
- * 5. vignette cinématographique
+ * 5. bloom subtil + vignette cinématographique par-dessus le résultat TRAA
  *
- * Le tone mapping ACES + la conversion sRGB sont appliqués automatiquement
- * par le RenderPipeline (outputColorTransform).
- *
- * Modes de diagnostic via URL : ?ao=off (désactive l'AO), ?ao=only
- * (affiche le buffer AO en niveaux de gris).
+ * Tone mapping ACES + sRGB appliqués par le RenderPipeline
+ * (outputColorTransform). Diagnostic : ?ao=off, ?ao=only.
  */
 export class PostFX {
   private readonly pipeline: THREE.RenderPipeline;
@@ -49,35 +46,47 @@ export class PostFX {
     const params = new URLSearchParams(window.location.search);
     const aoMode = params.get('ao') ?? 'on';
 
-    // --- Pre-pass : normales view-space dans un MRT ---
+    // --- Pre-pass MRT : normales view-space + vélocité ---
     const prePass = pass(scene, camera);
     prePass.transparent = false;
-    prePass.setMRT(mrt({ output: packNormalToRGB(normalView) }));
+    prePass.options.samples = 0; // pas de MSAA : le TRAA copie le depth 1:1
+    prePass.setMRT(
+      mrt({
+        output: packNormalToRGB(normalView),
+        velocity: velocity,
+      }),
+    );
 
     const prePassNormal = sample((uv) =>
       unpackRGBToNormal(prePass.getTextureNode().sample(uv)),
     );
     const prePassDepth = prePass.getTextureNode('depth');
+    const prePassVelocity = prePass.getTextureNode('velocity');
 
-    // --- Passe scène avec MSAA 4x ---
+    // Optimisation bande passante : vélocité en RG 16 bits (exemple officiel)
+    const velocityTexture = prePass.getTexture('velocity');
+    velocityTexture.type = THREE.HalfFloatType;
+    velocityTexture.format = THREE.RGFormat;
+
+    // --- Passe scène : pas de MSAA, le TRAA s'en charge ---
     const scenePass = pass(scene, camera);
-    scenePass.options.samples = 4;
+    scenePass.options.samples = 0;
     const sceneColor = scenePass.getTextureNode('output');
 
-    // --- GTAO débruité ---
+    // --- TRAA : anti-aliasing temporel ---
+    const traaPass = traa(scenePass, prePassDepth, prePassVelocity, camera);
+    traaPass.useSubpixelCorrection = false;
+
+    // --- GTAO avec filtrage temporel (débruité par le TRAA) ---
     const aoPass = ao(prePassDepth, prePassNormal, camera);
     aoPass.resolutionScale = 0.5;
     aoPass.radius.value = 0.5;
     aoPass.thickness.value = 1.0;
     aoPass.scale.value = 2.0;
     aoPass.samples.value = 16;
+    aoPass.useTemporalFiltering = aoMode === 'on';
 
-    const aoDenoised = denoise(aoPass.getTextureNode(), {
-      depth: prePassDepth,
-      normal: prePassNormal,
-      camera,
-    });
-    const aoSample = aoDenoised.getTextureNode().sample(screenUV).r;
+    const aoSample = aoPass.getTextureNode().sample(screenUV).r;
 
     if (aoMode === 'only') {
       // Diagnostic : affiche le buffer AO brut
@@ -90,14 +99,13 @@ export class PostFX {
       scenePass.contextNode = builtinAOContext(aoSample);
     }
 
-    // --- Bloom subtil ---
+    // --- Bloom subtil + vignette par-dessus le résultat TRAA ---
     const bloomPass = bloom(sceneColor, 0.3, 0.4, 0.85);
 
-    // --- Vignette cinématographique ---
     const centered = screenUV.sub(vec2(0.5, 0.5));
     const vignette = clamp(float(1.0).sub(centered.dot(centered).mul(1.1)), 0.0, 1.0);
 
-    this.pipeline.outputNode = sceneColor.add(bloomPass).mul(vignette);
+    this.pipeline.outputNode = traaPass.add(bloomPass).mul(vignette);
   }
 
   render(): void {

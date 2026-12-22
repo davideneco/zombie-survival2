@@ -12,10 +12,12 @@ import { GameAssets } from '../world/assets';
 const BASE_POS = new THREE.Vector3();
 
 /**
- * Arme à feu hitscan avec viewmodel procédural (fusil d'assaut) dont le
- * métal utilise les maps PBR scannées, recul à ressort, dispersion
- * cumulative, visée ADS (clic droit), rechargement animé et flash de
- * bouche (mesh + lumière).
+ * Arme à feu hitscan avec viewmodel = modèle GLB (carabine style M4,
+ * Poly Pizza / Google Poly, CC0), normalisé automatiquement :
+ * axe le plus long → canon vers -Z, longueur 0.72 m, centré sur la
+ * poignée. Recul à ressort, dispersion cumulative, visée ADS (clic
+ * droit), rechargement animé, flash de bouche (mesh + lumière) posé
+ * à l'extrémité du canon calculée depuis la bounding box.
  */
 export class Weapon {
   readonly group = new THREE.Group();
@@ -39,8 +41,8 @@ export class Weapon {
   private flashLight!: THREE.PointLight;
   private readonly raycaster = new THREE.Raycaster();
 
-  private readonly hipPosition = new THREE.Vector3(0.34, -0.3, -0.55);
-  private readonly adsPosition = new THREE.Vector3(0, -0.235, -0.42);
+  private readonly hipPosition = new THREE.Vector3(0.32, -0.28, -0.62);
+  private readonly adsPosition = new THREE.Vector3(0, -0.21, -0.5);
 
   constructor(
     private readonly camera: THREE.PerspectiveCamera,
@@ -60,68 +62,50 @@ export class Weapon {
   }
 
   private buildModel(): void {
-    // Métal de l'arme : maps PBR scannées (albédo + normal + ARM)
-    const gun = this.assets.gunMetal;
-    const metal = new THREE.MeshStandardMaterial({
-      color: 0xa8aeb8,
-      map: gun.map,
-      normalMap: gun.normalMap,
-      roughnessMap: gun.armMap,
-      metalnessMap: gun.armMap,
-      roughness: 1,
-      metalness: 1,
-      envMapIntensity: 1.4,
-    });
-    const polymer = new THREE.MeshStandardMaterial({
-      color: 0x26292e,
-      metalness: 0.2,
-      roughness: 0.6,
-      envMapIntensity: 0.8,
-    });
-    const accent = new THREE.MeshStandardMaterial({
-      color: 0xb08d57,
-      metalness: 1.0,
-      roughness: 0.25,
-      envMapIntensity: 1.4,
-    });
+    const proto = this.assets.models['weapon_m4'];
 
-    const add = (
-      geo: THREE.BufferGeometry,
-      mat: THREE.Material,
-      x: number,
-      y: number,
-      z: number,
-      rx = 0,
-    ): THREE.Mesh => {
-      const m = new THREE.Mesh(geo, mat);
-      m.position.set(x, y, z);
-      m.rotation.x = rx;
-      this.group.add(m);
-      return m;
-    };
+    if (proto) {
+      const model = proto.clone(true);
 
-    // Corps, garde-main, canon, crosse
-    add(new THREE.BoxGeometry(0.07, 0.1, 0.36), metal, 0, 0, 0);
-    add(new THREE.BoxGeometry(0.062, 0.075, 0.24), polymer, 0, -0.005, -0.28);
-    add(new THREE.CylinderGeometry(0.013, 0.013, 0.34, 12), metal, 0, 0.012, -0.44, Math.PI / 2);
-    add(new THREE.BoxGeometry(0.05, 0.09, 0.2), polymer, 0, -0.01, 0.26);
+      // 1) Orientation : l'axe le plus long devient l'axe du canon (-Z)
+      let box = new THREE.Box3().setFromObject(model);
+      let size = box.getSize(new THREE.Vector3());
+      const longest =
+        size.x >= size.y && size.x >= size.z ? 'x' : size.y >= size.z ? 'y' : 'z';
+      if (longest === 'x') model.rotation.y = Math.PI / 2;
+      else if (longest === 'y') model.rotation.x = -Math.PI / 2;
+      model.updateMatrixWorld(true);
 
-    // Poignée et chargeur (légèrement inclinés)
-    const grip = add(new THREE.BoxGeometry(0.042, 0.13, 0.055), polymer, 0, -0.11, 0.1);
-    grip.rotation.x = -0.35;
-    const mag = add(new THREE.BoxGeometry(0.038, 0.15, 0.075), metal, 0, -0.115, -0.06);
-    mag.rotation.x = 0.12;
+      // 2) Échelle : longueur totale 0.72 m
+      box = new THREE.Box3().setFromObject(model);
+      size = box.getSize(new THREE.Vector3());
+      model.scale.setScalar(0.72 / Math.max(size.x, size.y, size.z));
+      model.updateMatrixWorld(true);
 
-    // Viseur (point doré + anneau) et détail latéral
-    add(new THREE.BoxGeometry(0.03, 0.03, 0.05), accent, 0, 0.065, -0.02);
-    add(new THREE.TorusGeometry(0.018, 0.004, 8, 20), accent, 0, 0.085, -0.02);
-    add(new THREE.BoxGeometry(0.075, 0.02, 0.12), accent, 0, 0.02, 0.05);
+      // 3) Centrage sur l'origine + léger recul vers la caméra (prise en main)
+      box = new THREE.Box3().setFromObject(model);
+      const center = box.getCenter(new THREE.Vector3());
+      model.position.set(-center.x, -center.y, -center.z + 0.06);
+      model.updateMatrixWorld(true);
 
-    // Bouche du canon
-    this.muzzle.position.set(0, 0.012, -0.62);
+      box = new THREE.Box3().setFromObject(model);
+      this.group.add(model);
+
+      // 4) Bouche du canon : extrémité avant (-Z), hauteur médiane du modèle
+      this.muzzle.position.set(0, (box.min.y + box.max.y) / 2, box.min.z - 0.01);
+    } else {
+      console.warn('[Weapon] Modèle weapon_m4 manquant — placeholder');
+      const placeholder = new THREE.Mesh(
+        new THREE.BoxGeometry(0.07, 0.1, 0.5),
+        new THREE.MeshStandardMaterial({ color: 0x333333 }),
+      );
+      this.group.add(placeholder);
+      this.muzzle.position.set(0, 0, -0.3);
+    }
+
     this.group.add(this.muzzle);
 
-    // Flash de bouche
+    // Flash de bouche (mesh + lumière)
     this.flashMesh = new THREE.Mesh(
       new THREE.PlaneGeometry(0.16, 0.16),
       new THREE.MeshBasicMaterial({
