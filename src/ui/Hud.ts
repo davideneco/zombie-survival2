@@ -7,14 +7,18 @@ export class Hud {
   private readonly ammoMagEl = document.getElementById('ammo-mag')!;
   private readonly ammoReserveEl = document.getElementById('ammo-reserve')!;
   private readonly reloadEl = document.getElementById('reload-indicator')!;
+  private readonly healthFill = document.getElementById('health-fill')!;
+  private readonly damageFlashEl = document.getElementById('damage-flash')!;
   private readonly overlay = document.getElementById('overlay')!;
   private readonly overlayTitle = document.getElementById('overlay-title')!;
   private readonly overlayText = document.getElementById('overlay-text')!;
   private readonly overlayButton = document.getElementById('overlay-button')!;
 
   private hitmarkerTimer: number | undefined;
+  private damageTimer: number | undefined;
   private lastSpread = '';
   private lastCrosshairOpacity = -1;
+  private lastHealthWidth = '';
 
   setAmmo(mag: number, reserve: number): void {
     this.ammoMagEl.textContent = String(mag);
@@ -64,6 +68,25 @@ export class Hud {
 
   setReloading(active: boolean): void {
     this.reloadEl.classList.toggle('hidden', !active);
+  }
+
+  setHealth(hp: number, max: number): void {
+    const ratio = Math.max(hp / max, 0);
+    // Écriture DOM uniquement si la valeur change (sync à chaque frame).
+    const w = `${(ratio * 100).toFixed(1)}%`;
+    if (w === this.lastHealthWidth) return;
+    this.lastHealthWidth = w;
+    this.healthFill.style.width = w;
+    this.healthFill.classList.toggle('low', ratio <= 0.3);
+  }
+
+  /** Flash rouge plein écran quand le joueur prend un coup. */
+  damageFlash(): void {
+    this.damageFlashEl.classList.add('show');
+    window.clearTimeout(this.damageTimer);
+    this.damageTimer = window.setTimeout(() => {
+      this.damageFlashEl.classList.remove('show');
+    }, 120);
   }
 
   showHud(visible: boolean): void {

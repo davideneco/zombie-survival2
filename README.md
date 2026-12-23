@@ -194,7 +194,14 @@ node .cache/verify_weapon.cjs  # tir + reload piloté par reloadProgress
 node .cache/verify_collisions.cjs # collisions (mur, caisse, saut, chute,
                                #   arène) + crosshair ADS, via getDebugState()
                                #   et debugTeleport() — 24 assertions
+node .cache/verify_health.cjs  # santé joueur (dégâts, HUD, mort, rejouer)
+                               #   + assertions anti-capture de souris
 ```
+
+> **Sécurité souris** : sous Puppeteer, `navigator.webdriver` est vrai →
+> `Input` passe en mode `noLock` (lock simulé, `requestPointerLock` jamais
+> appelé). Les tests headless ne peuvent donc **jamais capturer la vraie
+> souris** de l'utilisateur. Förçable aussi avec `?nolock=1`.
 
 ## Crédits assets
 

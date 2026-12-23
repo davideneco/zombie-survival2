@@ -28,6 +28,22 @@ export class Player {
   pitch = 0;
   onGround = true;
 
+  /** Santé du joueur (survival) : pas de régénération, les soins viendront
+   *  en phase 2 (medkits). */
+  readonly maxHealth = 100;
+  health = this.maxHealth;
+
+  get alive(): boolean {
+    return this.health > 0;
+  }
+
+  /** Inflige des dégâts. Retourne true si ce coup tue le joueur. */
+  takeDamage(amount: number): boolean {
+    if (!this.alive) return false;
+    this.health = Math.max(this.health - amount, 0);
+    return !this.alive;
+  }
+
   private readonly radius = 0.35;
   private readonly height = 1.8;
   private readonly eyeHeight = 1.62;
@@ -52,6 +68,7 @@ export class Player {
     this.yaw = 0;
     this.pitch = 0;
     this.onGround = true;
+    this.health = this.maxHealth;
   }
 
   addRecoil(pitchKick: number, yawKick: number): void {

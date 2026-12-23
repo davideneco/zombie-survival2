@@ -11,7 +11,7 @@ import { Hud } from '../ui/Hud';
 import { GameAssets } from '../world/assets';
 import { WEAPONS } from '../weapon/WeaponConfig';
 
-type GameState = 'menu' | 'playing' | 'paused' | 'ended';
+type GameState = 'menu' | 'playing' | 'paused' | 'ended' | 'dead';
 
 const ROUND_DURATION = 60;
 
@@ -174,6 +174,10 @@ export class Game {
       this.player.update(dt);
       this.weapon.update(dt, true);
       this.hud.setTime(this.timeLeft);
+      // Sync santé à chaque frame (écriture DOM cachée dans Hud) : quelle
+      // que soit la source de dégâts, la barre reste à jour.
+      this.hud.setHealth(this.player.health, this.player.maxHealth);
+      if (!this.player.alive) this.onPlayerDeath();
     } else {
       this.weapon.update(dt, false);
     }
@@ -193,7 +197,11 @@ export class Game {
       }
     } else if (this.state === 'playing') {
       this.state = 'paused';
-      this.hud.showOverlay('PAUSE', 'La partie est en pause.', 'CLIQUER POUR REPRENDRE');
+      this.hud.showOverlay(
+        'PAUSE',
+        'La partie est en pause. Ta souris est libérée — Échap la capture à nouveau en jeu.',
+        'CLIQUER POUR REPRENDRE',
+      );
     }
   }
 
@@ -210,7 +218,7 @@ export class Game {
 
   private handleButton(): void {
     this.audio.ensure();
-    if (this.state === 'menu' || this.state === 'ended') {
+    if (this.state === 'menu' || this.state === 'ended' || this.state === 'dead') {
       this.startGame();
     } else if (this.state === 'paused') {
       this.input.requestLock();
@@ -223,6 +231,7 @@ export class Game {
     this.hud.setScore(0);
     this.hud.setTime(this.timeLeft);
     this.player.reset();
+    this.hud.setHealth(this.player.health, this.player.maxHealth);
     this.weapon.reset();
     this.targets.reset();
     this.state = 'playing';
@@ -236,6 +245,18 @@ export class Game {
     if (document.pointerLockElement) document.exitPointerLock();
     this.hud.showHud(false);
     this.hud.showOverlay('TEMPS ÉCOULÉ', `Score final : ${this.score} points`, 'REJOUER');
+  }
+
+  /** Mort du joueur (survival) : overlay dédié, la partie est perdue. */
+  private onPlayerDeath(): void {
+    this.state = 'dead';
+    if (document.pointerLockElement) document.exitPointerLock();
+    this.hud.showHud(false);
+    this.hud.showOverlay(
+      'VOUS ÊTES MORT',
+      `Score final : ${this.score} points`,
+      'REJOUER',
+    );
   }
 
   private addScore(points: number): void {
@@ -269,6 +290,8 @@ export class Game {
         onGround: this.player.onGround,
         yaw: +this.player.yaw.toFixed(3),
         pitch: +this.player.pitch.toFixed(3),
+        health: this.player.health,
+        alive: this.player.alive,
       },
       weapon: this.weapon.getDebugState(),
     };

@@ -14,6 +14,17 @@ export class Input {
   private dx = 0;
   private dy = 0;
 
+  /**
+   * Mode test (headless Puppeteer / ?nolock=1) : ne JAMAIS capturer la
+   * vraie souris. navigator.webdriver est true sous Puppeteer — sans ce
+   * garde-fou, un navigateur de test visible à l'écran pourrait confiner
+   * le curseur de l'utilisateur (bug Chrome/Windows du carré en haut à
+   * gauche après exitPointerLock).
+   */
+  private readonly noLock =
+    typeof navigator !== 'undefined' &&
+    (navigator.webdriver || new URLSearchParams(location.search).has('nolock'));
+
   constructor(private readonly canvas: HTMLCanvasElement) {
     window.addEventListener('keydown', (e) => {
       if (!this.locked) return;
@@ -46,6 +57,7 @@ export class Input {
     document.addEventListener('contextmenu', (e) => e.preventDefault());
 
     document.addEventListener('pointerlockchange', () => {
+      if (this.noLock) return; // mode test : on ignore les vrais événements
       this.locked = document.pointerLockElement === this.canvas;
       if (!this.locked) this.releaseAll();
       this.onLockChange(this.locked);
@@ -83,6 +95,12 @@ export class Input {
   }
 
   requestLock(): void {
+    if (this.noLock) {
+      // Mode test : simule la capture sans toucher à la vraie souris.
+      this.locked = true;
+      this.onLockChange(true);
+      return;
+    }
     try {
       const result = this.canvas.requestPointerLock() as unknown;
       if (result instanceof Promise) result.catch(() => this.onLockError());

@@ -117,6 +117,44 @@ html, body {
   animation: blink 0.6s infinite alternate;
 }
 
+/* ---------- Santé joueur ---------- */
+
+#health {
+  position: absolute;
+  bottom: 22px;
+  left: 26px;
+  width: 220px;
+}
+
+#health-bar {
+  height: 10px;
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.35);
+}
+
+#health-fill {
+  height: 100%;
+  width: 100%;
+  background: #d8e0e8;
+  transition: width 0.15s ease-out, background 0.3s;
+}
+
+#health-fill.low { background: #ff4444; }
+
+#damage-flash {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(ellipse at center, transparent 35%, rgba(150, 0, 0, 0.6) 100%);
+  transition: opacity 0.4s ease-out;
+}
+
+#damage-flash.show {
+  opacity: 1;
+  transition: opacity 0.04s;
+}
+
 @keyframes blink {
   from { opacity: 0.35; }
   to { opacity: 1; }
