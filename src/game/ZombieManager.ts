@@ -21,6 +21,12 @@ interface Zombie {
   staggerTimer: number;
   /** Temps avant suppression du cadavre. */
   deathTimer: number;
+  /** Direction de chute (direction du tir, normalisée XZ). */
+  deathDir: THREE.Vector2;
+  /** Temps écoulé depuis la mort (pour le glissement d'impact). */
+  deathElapsed: number;
+  /** Impulsion de recul sur les coups non mortels (m/s, décroissante). */
+  knockback: THREE.Vector2;
   /** Vitesse propre (config × multiplicateur de vague). */
   speed: number;
   config: ZombieConfig;
@@ -154,13 +160,31 @@ export class ZombieManager {
       windupTimer: 0,
       staggerTimer: 0,
       deathTimer: 0,
+      deathDir: new THREE.Vector2(0, 1),
+      deathElapsed: 0,
+      knockback: new THREE.Vector2(),
       speed: this.config.speed * this.params.speedMul,
       config: this.config,
     };
     this.zombies.push(zombie);
     if (countInWave) this.spawnedInWave++;
-    this.play(zombie, this.config.clips.walk);
+    this.playLocomotion(zombie);
     return index;
+  }
+
+  /**
+   * Clip de locomotion adapté à la vitesse + timeScale synchronisé avec
+   * le déplacement réel (anti foot-sliding) : les pieds collent au sol.
+   */
+  private playLocomotion(z: Zombie): void {
+    const run = z.speed > 1.5;
+    const name = run ? z.config.clips.run : z.config.clips.walk;
+    this.play(z, name);
+    const action = z.actions[name];
+    if (action) {
+      const natural = run ? z.config.runClipSpeed : z.config.walkClipSpeed;
+      action.timeScale = THREE.MathUtils.clamp(z.speed / natural, 0.5, 2);
+    }
   }
 
   /** Démarre une vague : paramètres de difficulté + spawn immédiat. */
@@ -244,6 +268,15 @@ export class ZombieManager {
       z.mixer.update(dt);
 
       if (z.state === 'dead') {
+        z.deathElapsed += dt;
+        // Glissement d'impact : le cadavre glisse dans la direction du
+        // tir avec une décroissance exponentielle ( sensation de poids ).
+        const slide = 1.4 * Math.exp(-5 * z.deathElapsed);
+        z.root.position.x += z.deathDir.x * slide * dt;
+        z.root.position.z += z.deathDir.y * slide * dt;
+        // Ensevelissement progressif en fin de vie : le cadavre s'enfonce
+        // dans le sol au lieu de disparaître d'un coup (pop).
+        if (z.deathTimer < 1.5) z.root.position.y -= dt * 0.6;
         z.deathTimer -= dt;
         if (z.deathTimer <= 0) {
           this.group.remove(z.root);
@@ -262,10 +295,14 @@ export class ZombieManager {
       const dist = TMP_DIR.length();
 
       if (z.state === 'stagger') {
+        // Recul d'impact (knockback décroissant)
+        p.x += z.knockback.x * dt;
+        p.z += z.knockback.y * dt;
+        z.knockback.multiplyScalar(Math.exp(-6 * dt));
         z.staggerTimer -= dt;
         if (z.staggerTimer <= 0) {
           z.state = 'chase';
-          this.play(z, z.config.clips.walk);
+          this.playLocomotion(z);
         }
         continue;
       }
@@ -284,7 +321,7 @@ export class ZombieManager {
         }
         if (z.attackTimer <= 0) {
           z.state = dist <= z.config.attackRange ? 'attack' : 'chase';
-          if (z.state === 'chase') this.play(z, z.config.clips.walk);
+          if (z.state === 'chase') this.playLocomotion(z);
           else {
             // Remet une attaque si le joueur reste au contact
             z.attackTimer = z.config.attackCooldown;
@@ -408,13 +445,27 @@ export class ZombieManager {
   }
 
   /** @returns true si ce coup tue le zombie. */
-  hit(z: Zombie, damage: number): boolean {
+  /**
+   * @param dirX/dirZ direction du tir (XZ) : pilote la chute et le recul.
+   * @returns true si ce coup tue le zombie.
+   */
+  hit(z: Zombie, damage: number, dirX = 0, dirZ = 0): boolean {
     if (z.state === 'dead') return false;
     z.hp -= damage;
     if (z.hp <= 0) {
       z.state = 'dead';
-      z.deathTimer = 4; // anim de mort + cadavre visible quelques secondes
+      z.deathElapsed = 0;
+      // Direction de chute = direction du tir (le zombie tombe en s'éloignant
+      // du tireur) ; repli sur +Z si la direction est nulle (debug).
+      z.deathDir.set(dirX, dirZ);
+      if (z.deathDir.lengthSq() < 1e-6) z.deathDir.set(0, 1);
+      z.deathDir.normalize();
+      // Cadavre visible : durée du clip (accéléré ×1,35 pour du poids) + 2,5 s
+      const deathAction = z.actions[z.config.clips.death];
+      const clipDur = deathAction ? deathAction.getClip().duration / 1.35 : 2.2;
+      z.deathTimer = clipDur + 2.5;
       this.play(z, z.config.clips.death, true);
+      if (deathAction) deathAction.timeScale = 1.35;
       // Le cadavre ne doit plus bloque les tirs (hitbox désactivée)
       z.root.traverse((o) => {
         if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).raycast = () => {};
@@ -422,9 +473,12 @@ export class ZombieManager {
       this.callbacks.onKill(z.config.score);
       return true;
     }
-    // Stagger bref : l'anim Hit interrompt la poursuite
+    // Stagger bref + recul d'impact : l'anim Hit interrompt la poursuite
     z.state = 'stagger';
-    z.staggerTimer = 0.35;
+    z.staggerTimer = 0.45;
+    z.knockback.set(dirX, dirZ);
+    if (z.knockback.lengthSq() > 1e-6) z.knockback.normalize().multiplyScalar(3);
+    else z.knockback.set(0, 0);
     this.play(z, z.config.clips.hit, true);
     return false;
   }

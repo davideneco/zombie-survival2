@@ -326,7 +326,7 @@ export class Weapon {
       if (hitInfo) {
         // Multiplicateur de zone (tête ×2,5, jambes ×0,75…) — type COD
         const mult = hitInfo.zombie.config.hitZones[hitInfo.zone].multiplier;
-        const killed = this.zombies.hit(hitInfo.zombie, c.damage * mult);
+        const killed = this.zombies.hit(hitInfo.zombie, c.damage * mult, dir.x, dir.z);
         this.hud.hitmarker(killed, hitInfo.zone === 'head');
       } else {
         const drone = this.targets.findDrone(hit.object);

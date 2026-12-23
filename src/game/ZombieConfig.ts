@@ -28,6 +28,7 @@ export interface ZombieConfig {
   clips: {
     idle: string;
     walk: string;
+    run: string;
     attack: string;
     hit: string;
     death: string;
@@ -51,6 +52,13 @@ export interface ZombieConfig {
   height: number;
   /** Offset de rotation du modèle si il ne fait pas face à +Z (radians). */
   modelYawOffset: number;
+  /**
+   * Vitesse au sol (m/s) couverte par chaque clip de locomotion à
+   * timeScale 1 — sert à synchroniser l'animation avec le déplacement
+   * réel (anti foot-sliding). À ajuster par modèle.
+   */
+  walkClipSpeed: number;
+  runClipSpeed: number;
   /** Zones de hitbox et multiplicateurs de dégâts. */
   hitZones: Record<HitZoneName, HitZone>;
 }
@@ -63,6 +71,7 @@ export const ZOMBIES: Record<string, ZombieConfig> = {  // Vinish.Dev « Zombie 
     clips: {
       idle: 'Idle',
       walk: 'Walk',
+      run: 'Run',
       attack: 'Attack',
       hit: 'Hit',
       death: 'Death',
@@ -77,6 +86,8 @@ export const ZOMBIES: Record<string, ZombieConfig> = {  // Vinish.Dev « Zombie 
     radius: 0.35,
     height: 1.8,
     modelYawOffset: 0,
+    walkClipSpeed: 1.1,
+    runClipSpeed: 2.6,
     // Zones calculées en fractions de la hauteur (1,8 m) : couverture
     // continue de 0,20 m à 1,82 m sans trou entre les zones.
     hitZones: {

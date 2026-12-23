@@ -202,6 +202,14 @@ public/assets/
   de matériau dans `assets.ts` (`applyZombieTextureOverrides`, anisotropie
   16). Limite honnête : l'upscale nette l'image mais n'invente pas de
   détail — pour du photoréalisme il faudra un modèle source 2K/4K.
+- **Animation des zombies** : locomotion synchronisée avec la vitesse réelle
+  (`playLocomotion` : clip Walk/Run selon la vitesse + `timeScale =
+  vitesse / walkClipSpeed|runClipSpeed`, anti foot-sliding) ; mort avec
+  glissement d'impact dans la direction du tir, clip Death accéléré ×1,35,
+  cadavre qui s'enfonce dans le sol en fin de vie (plus de pop) ; coups non
+  mortels avec knockback. Les vitesses naturelles des clips
+  (`walkClipSpeed`/`runClipSpeed`) sont à ajuster par modèle dans
+  `ZombieConfig`.
 
 ## Vérification headless (Puppeteer)
 
