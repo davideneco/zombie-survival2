@@ -135,7 +135,7 @@ export class Game {
       assets,
     );
     this.player = new Player(this.camera, this.input, this.level);
-    this.zombies = new ZombieManager(this.scene, this.level, assets, ZOMBIES.walker, {
+    this.zombies = new ZombieManager(this.scene, this.level, assets, ZOMBIES.walker, this.effects, {
       onPlayerDamage: (amount) => {
         if (this.state !== 'playing') return;
         this.player.takeDamage(amount);

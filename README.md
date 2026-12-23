@@ -204,12 +204,17 @@ public/assets/
   détail — pour du photoréalisme il faudra un modèle source 2K/4K.
 - **Animation des zombies** : locomotion synchronisée avec la vitesse réelle
   (`playLocomotion` : clip Walk/Run selon la vitesse + `timeScale =
-  vitesse / walkClipSpeed|runClipSpeed`, anti foot-sliding) ; mort avec
+  vitesse / walkClipSpeed|runClipSpeed`, anti foot-sliding) ; **spawn en
+  sortie de terre** (état `spawning` : root sous le sol qui monte en
+  ease-out + clip Scream calé sur la durée + gerbe de poussière
+  `Effects.dirtBurst`) ; animations **désynchronisées** entre zombies
+  (phase aléatoire + variance de timeScale) ; attaque alternée
+  Attack/Bite ; penchement avant procedural en course ; mort avec
   glissement d'impact dans la direction du tir, clip Death accéléré ×1,35,
   cadavre qui s'enfonce dans le sol en fin de vie (plus de pop) ; coups non
   mortels avec knockback. Les vitesses naturelles des clips
   (`walkClipSpeed`/`runClipSpeed`) sont à ajuster par modèle dans
-  `ZombieConfig`.
+  `ZombieConfig` (les clips Vinish sont in-place : pas de root motion).
 
 ## Vérification headless (Puppeteer)
 

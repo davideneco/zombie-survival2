@@ -4,16 +4,23 @@ import { GameAssets } from '../world/assets';
 import { Level } from '../world/Level';
 import { Player } from '../player/Player';
 import { ZombieConfig, HitZone, HitZoneName, waveParams, WaveParams } from './ZombieConfig';
+import { Effects } from '../weapon/Effects';
 
-type ZombieState = 'chase' | 'attack' | 'stagger' | 'dead';
+type ZombieState = 'spawning' | 'chase' | 'attack' | 'stagger' | 'dead';
 
 interface Zombie {
   root: THREE.Group;
+  /** Modèle enfant (pour le penchement procedural en course). */
+  model: THREE.Object3D | null;
   mixer: THREE.AnimationMixer;
   actions: Record<string, THREE.AnimationAction>;
   current: string | null;
   state: ZombieState;
   hp: number;
+  /** Compte à rebours de la sortie de terre au spawn. */
+  spawnTimer: number;
+  /** Variance de vitesse d'animation par zombie (désynchronisation). */
+  animVariance: number;
   /** Cooldown avant le prochain coup. */
   attackTimer: number;
   /** Coup en préparation (windup) : compte à rebours avant l'impact. */
@@ -74,6 +81,7 @@ export class ZombieManager {
     private readonly level: Level,
     assets: GameAssets,
     private readonly config: ZombieConfig,
+    private readonly effects: Effects,
     private readonly callbacks: ZombieCallbacks,
   ) {
     this.proto = assets.models[config.modelKey] ?? null;
@@ -98,10 +106,13 @@ export class ZombieManager {
    *  `countInWave` : compte dans le total de la vague courante. */
   spawnAt(x: number, z: number, countInWave = false): number {
     const root = new THREE.Group();
-    root.position.set(x, 0, z);
+    // Spawn : le zombie démarre SOUS le sol et en sort (animation de spawn)
+    root.position.set(x, -this.config.height, z);
 
+    let modelRef: THREE.Object3D | null = null;
     if (this.proto) {
       const model = skeletonClone(this.proto);
+      modelRef = model;
 
       // Normalisation : hauteur cible = config.height
       const box = new THREE.Box3().setFromObject(model);
@@ -151,11 +162,14 @@ export class ZombieManager {
 
     const zombie: Zombie = {
       root,
+      model: modelRef,
       mixer,
       actions,
       current: null,
-      state: 'chase',
+      state: 'spawning',
       hp: this.config.health * this.params.healthMul,
+      spawnTimer: this.config.spawnDuration,
+      animVariance: 0.9 + Math.random() * 0.2,
       attackTimer: 0,
       windupTimer: 0,
       staggerTimer: 0,
@@ -168,22 +182,35 @@ export class ZombieManager {
     };
     this.zombies.push(zombie);
     if (countInWave) this.spawnedInWave++;
-    this.playLocomotion(zombie);
+
+    // Animation de spawn : hurlement (Scream) calé sur la durée de sortie
+    // de terre + gerbe de poussière au point de spawn.
+    this.play(zombie, this.config.clips.spawn, true);
+    const spawnAction = zombie.actions[this.config.clips.spawn];
+    if (spawnAction) {
+      spawnAction.timeScale = spawnAction.getClip().duration / this.config.spawnDuration;
+    }
+    this.effects.dirtBurst(new THREE.Vector3(x, 0.1, z));
     return index;
   }
 
   /**
    * Clip de locomotion adapté à la vitesse + timeScale synchronisé avec
    * le déplacement réel (anti foot-sliding) : les pieds collent au sol.
+   * Chaque zombie démarre à une phase aléatoire et avec une légère
+   * variance de vitesse : fini la marche en chœur robotique.
    */
   private playLocomotion(z: Zombie): void {
     const run = z.speed > 1.5;
     const name = run ? z.config.clips.run : z.config.clips.walk;
+    const changed = z.current !== name;
     this.play(z, name);
     const action = z.actions[name];
     if (action) {
+      if (changed) action.time = Math.random() * action.getClip().duration;
       const natural = run ? z.config.runClipSpeed : z.config.walkClipSpeed;
-      action.timeScale = THREE.MathUtils.clamp(z.speed / natural, 0.5, 2);
+      action.timeScale =
+        THREE.MathUtils.clamp(z.speed / natural, 0.5, 2) * z.animVariance;
     }
   }
 
@@ -288,6 +315,27 @@ export class ZombieManager {
         continue;
       }
 
+      // Le penchement est réinitialisé chaque frame ; seule la poursuite
+      // le réapplique (lean avant en course).
+      if (z.model) z.model.rotation.x = 0;
+
+      if (z.state === 'spawning') {
+        // Sortie de terre : le root monte de -height à 0 en ease-out.
+        // Avance même en debugFreeze (sinon les tests visent des zombies
+        // souterrains) — seul le déplacement/attaque est gelé.
+        z.spawnTimer -= dt;
+        const t = 1 - Math.max(z.spawnTimer, 0) / z.config.spawnDuration;
+        const ease = 1 - Math.pow(1 - t, 3);
+        z.root.position.y = -z.config.height * (1 - ease);
+        if (z.spawnTimer <= 0) {
+          z.root.position.y = 0;
+          z.state = 'chase';
+          this.playLocomotion(z);
+          this.effects.dirtBurst(z.root.position.clone().setY(0.1));
+        }
+        continue;
+      }
+
       if (this.debugFreeze) continue;
 
       const p = z.root.position;
@@ -326,7 +374,7 @@ export class ZombieManager {
             // Remet une attaque si le joueur reste au contact
             z.attackTimer = z.config.attackCooldown;
             z.windupTimer = z.config.attackWindup;
-            this.play(z, z.config.clips.attack, true);
+            this.playAttack(z);
           }
         }
         continue;
@@ -338,7 +386,7 @@ export class ZombieManager {
         z.state = 'attack';
         z.attackTimer = z.config.attackCooldown;
         z.windupTimer = z.config.attackWindup;
-        this.play(z, z.config.clips.attack, true);
+        this.playAttack(z);
         continue;
       }
 
@@ -347,6 +395,8 @@ export class ZombieManager {
         p.x += TMP_DIR.x * z.speed * dt;
         p.z += TMP_DIR.z * z.speed * dt;
         this.faceDir(z, TMP_DIR.x, TMP_DIR.z);
+        // Penchement avant proportionnel à la vitesse (plus de poids)
+        if (z.model) z.model.rotation.x = Math.min(z.speed * 0.04, 0.15);
       }
       this.resolveCollisions(z);
     }
@@ -372,6 +422,12 @@ export class ZombieManager {
         }
       }
     }
+  }
+
+  /** Attaque aléatoirement avec le clip Attack ou Bite (variété). */
+  private playAttack(z: Zombie): void {
+    const clip = Math.random() < 0.5 ? z.config.clips.attack : z.config.clips.bite;
+    this.play(z, clip, true);
   }
 
   private faceDir(z: Zombie, dx: number, dz: number): void {
@@ -455,6 +511,7 @@ export class ZombieManager {
     if (z.hp <= 0) {
       z.state = 'dead';
       z.deathElapsed = 0;
+      z.root.position.y = 0; // mort pendant le spawn : on snap au sol
       // Direction de chute = direction du tir (le zombie tombe en s'éloignant
       // du tireur) ; repli sur +Z si la direction est nulle (debug).
       z.deathDir.set(dirX, dirZ);

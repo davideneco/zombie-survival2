@@ -141,8 +141,14 @@ export class Effects {
     (d.mesh.material as THREE.MeshStandardMaterial).opacity = 0.85;
   }
 
-  explosion(point: THREE.Vector3): void {
-    for (let i = 0; i < 36; i++) {
+  /** Gerbe de terre : spawn de zombie qui sort du sol. */
+  dirtBurst(point: THREE.Vector3): void {
+    for (let i = 0; i < 26; i++) {
+      this.spawnParticle(point, new THREE.Vector3(0, 1, 0), 3.2, 0.9, 0.36, 0.27, 0.18);
+    }
+  }
+
+  explosion(point: THREE.Vector3): void {    for (let i = 0; i < 36; i++) {
       this.spawnParticle(point, new THREE.Vector3(0, 1, 0), 7, 0.7, 1.0, 0.55, 0.2);
     }
     const geo = new THREE.RingGeometry(0.1, 0.14, 32);

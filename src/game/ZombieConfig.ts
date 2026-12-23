@@ -30,9 +30,14 @@ export interface ZombieConfig {
     walk: string;
     run: string;
     attack: string;
+    bite: string;
     hit: string;
     death: string;
+    /** Clip joué pendant la sortie de terre au spawn. */
+    spawn: string;
   };
+  /** Durée de l'animation de spawn (sortie de terre), en secondes. */
+  spawnDuration: number;
   health: number;
   /** Vitesse de déplacement en poursuite (m/s). */
   speed: number;
@@ -73,9 +78,12 @@ export const ZOMBIES: Record<string, ZombieConfig> = {  // Vinish.Dev « Zombie 
       walk: 'Walk',
       run: 'Run',
       attack: 'Attack',
+      bite: 'Bite',
       hit: 'Hit',
       death: 'Death',
+      spawn: 'Scream',
     },
+    spawnDuration: 1.8,
     health: 100,
     speed: 2.0,
     damage: 12,
