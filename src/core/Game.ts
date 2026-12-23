@@ -317,6 +317,16 @@ export class Game {
     this.zombies.debugSpawn(x, z);
   }
 
+  /** Tir unique de debug (tests headless) — passe par le vrai shoot(). */
+  debugFireOnce(): void {
+    this.weapon.debugFireOnce();
+  }
+
+  /** Gèle/dégèle les zombies (tests headless déterministes). */
+  debugFreezeZombies(v: boolean): void {
+    this.zombies.debugFreeze = v;
+  }
+
   /**
    * Vise un point du monde (tests headless) : ajuste yaw/pitch du joueur
    * pour que la caméra regarde (x, y, z).

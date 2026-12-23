@@ -60,6 +60,77 @@ const GLB_MODELS: Record<string, string> = {
 const HDRI_URL = '/assets/hdri/kloofendal_48d_partly_cloudy_puresky_1k.hdr';
 const MAX_ANISOTROPY = 8;
 
+/**
+ * Textures améliorées du zombie (upscale 2× + unsharp mask, voir
+ * .cache/enhance_tex.cjs) : les textures embarquées du GLB sont minuscules
+ * (256-512 px, JPEG très compressé) et donnaient un rendu flou de près.
+ * Correspondance nom de matériau glTF → textures de override.
+ */
+const ZOMBIE_TEX: Record<string, { map?: string; normalMap?: string }> = {
+  Skin: { map: 'skin', normalMap: 'skin_normal' },
+  Eye: { map: 'eye' },
+  Hair_Dark: { map: 'hair', normalMap: 'hair_normal' },
+  Shirt_Blue: { map: 'weave', normalMap: 'weave_normal' },
+  Sneaker: { map: 'weave', normalMap: 'weave_normal' },
+  Denim: { map: 'denim', normalMap: 'denim_normal' },
+};
+
+/** Applique les textures améliorées aux matériaux du zombie (par nom). */
+async function applyZombieTextureOverrides(
+  model: THREE.Group | undefined,
+  texLoader: THREE.TextureLoader,
+): Promise<void> {
+  if (!model) return;
+  const cache = new Map<string, Promise<THREE.Texture>>();
+  const load = (name: string, srgb: boolean): Promise<THREE.Texture> => {
+    const key = `${name}:${srgb}`;
+    if (!cache.has(key)) {
+      cache.set(
+        key,
+        new Promise((resolve, reject) => {
+          texLoader.load(
+            `/assets/models/zombie_walker/tex/${name}.jpg`,
+            (t) => {
+              t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+              t.anisotropy = 16;
+              resolve(t);
+            },
+            undefined,
+            () => reject(new Error(`Texture zombie introuvable : ${name}`)),
+          );
+        }),
+      );
+    }
+    return cache.get(key)!;
+  };
+
+  const jobs: Promise<void>[] = [];
+  model.traverse((o) => {
+    const mesh = o as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    for (const mat of mats) {
+      const def = ZOMBIE_TEX[mat.name];
+      if (!def) continue;
+      const std = mat as THREE.MeshStandardMaterial;
+      if (def.map) {
+        jobs.push(load(def.map, true).then((t) => { std.map = t; std.needsUpdate = true; }));
+      }
+      if (def.normalMap) {
+        jobs.push(
+          load(def.normalMap, false).then((t) => {
+            std.normalMap = t;
+            std.normalScale.set(1, 1);
+            std.needsUpdate = true;
+          }),
+        );
+      }
+      std.envMapIntensity = 0.9;
+    }
+  });
+  await Promise.all(jobs);
+}
+
 /** Ombres + anisotropie sur tous les meshes d'un modèle. */
 function prepareModel(model: THREE.Group): void {
   model.traverse((obj) => {
@@ -215,7 +286,9 @@ const gunMetalReady = Promise.all(textureJobs).then(() => sets.gunMetal!);
   });
 
   const [, hdri] = await Promise.all([
-    Promise.all([...textureJobs, ...modelJobs, ...glbJobs]),
+    Promise.all([...textureJobs, ...modelJobs, ...glbJobs]).then(() =>
+      applyZombieTextureOverrides(models['zombie_walker'], texLoader),
+    ),
     hdriPromise,
   ]);
 

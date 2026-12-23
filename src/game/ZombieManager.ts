@@ -3,7 +3,7 @@ import { clone as skeletonClone } from 'three/addons/utils/SkeletonUtils.js';
 import { GameAssets } from '../world/assets';
 import { Level } from '../world/Level';
 import { Player } from '../player/Player';
-import { ZombieConfig } from './ZombieConfig';
+import { ZombieConfig, HitZone, HitZoneName } from './ZombieConfig';
 
 type ZombieState = 'chase' | 'attack' | 'stagger' | 'dead';
 
@@ -52,7 +52,9 @@ export class ZombieManager {
 
   private readonly proto: THREE.Group | null;
   private readonly clips: THREE.AnimationClip[];
-  private readonly hitboxGeo: THREE.CapsuleGeometry;
+  /** Géométries de hitbox par zone (partagées entre zombies). */
+  private readonly zoneGeos: Record<HitZoneName, THREE.BufferGeometry>;
+  private readonly hitMaterial = new THREE.MeshBasicMaterial({ visible: false });
 
   constructor(
     scene: THREE.Scene,
@@ -66,12 +68,16 @@ export class ZombieManager {
     if (!this.proto) console.warn(`[Zombies] Modèle "${config.modelKey}" manquant`);
     if (this.clips.length === 0) console.warn(`[Zombies] Aucune animation pour "${config.modelKey}"`);
 
-    this.hitboxGeo = new THREE.CapsuleGeometry(
-      config.radius,
-      Math.max(config.height - 2 * config.radius, 0.1),
-      4,
-      8,
-    );
+    // Géométries de hitbox par zone (tête / torse / jambes), dimensions
+    // dérivées de la hauteur normalisée du zombie.
+    const h = config.height;
+    this.zoneGeos = {} as Record<HitZoneName, THREE.BufferGeometry>;
+    for (const [name, def] of Object.entries(config.hitZones) as [HitZoneName, HitZone][]) {
+      this.zoneGeos[name] =
+        def.shape === 'sphere'
+          ? new THREE.SphereGeometry(def.radius * h, 12, 10)
+          : new THREE.CapsuleGeometry(def.radius * h, (def.length ?? 0) * h, 4, 8);
+    }
     scene.add(this.group);
   }
 
@@ -109,14 +115,15 @@ export class ZombieManager {
       root.add(model);
     }
 
-    // Hitbox capsule invisible : c'est elle que le raycast des tirs teste.
-    const hitbox = new THREE.Mesh(
-      this.hitboxGeo,
-      new THREE.MeshBasicMaterial({ visible: false }),
-    );
-    hitbox.position.y = this.config.height / 2;
-    hitbox.visible = false; // non rendu ; le raycast teste quand même la géométrie
-    root.add(hitbox);
+    // Hitboxes invisibles par zone : c'est elles que le raycast des tirs
+    // teste (jamais le skinned mesh, bien trop cher).
+    for (const [name, def] of Object.entries(this.config.hitZones) as [HitZoneName, HitZone][]) {
+      const zone = new THREE.Mesh(this.zoneGeos[name], this.hitMaterial);
+      zone.position.y = def.y * this.config.height;
+      zone.visible = false; // non rendu ; le raycast teste quand même la géométrie
+      zone.userData.zone = name;
+      root.add(zone);
+    }
 
     const index = this.zombies.length;
     root.userData.zombieIndex = index;
@@ -184,6 +191,9 @@ export class ZombieManager {
     z.current = name;
   }
 
+  /** Gèle les déplacements/attaques (tests headless déterministes). */
+  debugFreeze = false;
+
   update(dt: number, player: Player): void {
     // Réapprovisionnement
     const alive = this.zombies.filter((z) => z.state !== 'dead').length;
@@ -198,6 +208,7 @@ export class ZombieManager {
     for (let i = this.zombies.length - 1; i >= 0; i--) {
       const z = this.zombies[i];
       z.mixer.update(dt);
+      if (this.debugFreeze) continue;
 
       if (z.state === 'dead') {
         z.deathTimer -= dt;
@@ -342,12 +353,19 @@ export class ZombieManager {
     }
   }
 
-  /** Remonte la hiérarchie parente pour retrouver le zombie touché. */
-  findZombie(object: THREE.Object3D | null): Zombie | null {
+  /**
+   * Remonte la hiérarchie parente pour retrouver le zombie touché et la
+   * zone de hitbox (tête / torse / jambes) — pilote les multiplicateurs
+   * de dégâts et le feedback headshot.
+   */
+  findHit(object: THREE.Object3D | null): { zombie: Zombie; zone: HitZoneName } | null {
     let o: THREE.Object3D | null = object;
+    let zone: HitZoneName = 'torso';
     while (o) {
+      if (o.userData.zone) zone = o.userData.zone as HitZoneName;
       if (o.userData.zombieIndex !== undefined) {
-        return this.zombies[o.userData.zombieIndex as number] ?? null;
+        const zombie = this.zombies[o.userData.zombieIndex as number] ?? null;
+        return zombie ? { zombie, zone } : null;
       }
       o = o.parent;
     }

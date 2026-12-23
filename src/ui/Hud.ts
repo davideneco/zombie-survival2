@@ -57,9 +57,10 @@ export class Hud {
     this.crosshair.style.opacity = String(o);
   }
 
-  hitmarker(kill: boolean): void {
+  hitmarker(kill: boolean, headshot = false): void {
     this.hitmarkerEl.classList.add('show');
-    this.hitmarkerEl.style.color = kill ? '#ff4444' : '#ffffff';
+    // Headshot : marqueur doré ; kill : rouge ; touche normale : blanc
+    this.hitmarkerEl.style.color = kill ? '#ff4444' : headshot ? '#ffd24a' : '#ffffff';
     window.clearTimeout(this.hitmarkerTimer);
     this.hitmarkerTimer = window.setTimeout(() => {
       this.hitmarkerEl.classList.remove('show');

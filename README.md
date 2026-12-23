@@ -101,7 +101,8 @@ src/
 ├── game/              # Targets.ts : drones quadcopter (rotors animés)
 │                      # ZombieManager.ts + ZombieConfig.ts : zombies
 │                      #   (spawn, poursuite, attaque à windup, stagger,
-│                      #   anim de mort, hitbox capsule pour le raycast)
+│                      #   anim de mort, hitbox à zones tête/torse/jambes
+│                      #   avec multiplicateurs de dégâts type COD)
 ├── audio/
 │   └── AudioEngine.ts # détonation en couches + réverb à convolution (IR générée)
 │                      #   + reloadSequence synchronisé avec la timeline
@@ -187,6 +188,14 @@ public/assets/
   lagger/gigoter les branches. Le fondu ADS est continu :
   `opacité = clamp(1 - adsT * 1.8, 0, 1)`, synchronisé avec la montée de
   l'arme.
+- **Textures du zombie trop petites** : le GLB Vinish embarque des textures
+  256-512 px très compressées (rendu flou de près). Pipeline d'amélioration
+  (`.cache/extract_tex.cjs` + `.cache/enhance_tex.cjs`, canvas headless :
+  upscale 2× + unsharp mask) → textures dans
+  `public/assets/models/zombie_walker/tex/`, appliquées en override par nom
+  de matériau dans `assets.ts` (`applyZombieTextureOverrides`, anisotropie
+  16). Limite honnête : l'upscale nette l'image mais n'invente pas de
+  détail — pour du photoréalisme il faudra un modèle source 2K/4K.
 
 ## Vérification headless (Puppeteer)
 
@@ -201,6 +210,8 @@ node .cache/verify_health.cjs  # santé joueur (dégâts, HUD, mort, rejouer)
                                #   + assertions anti-capture de souris
 node .cache/verify_zombies.cjs # zombies : spawn, poursuite, attaque,
                                #   mort sous les balles, score
+node .cache/verify_zones.cjs   # hitbox à zones : tête ×2,5 / torse ×1 /
+                               #   jambes ×0,75 (dégâts exacts vérifiés)
 ```
 
 > **Sécurité souris** : sous Puppeteer, `navigator.webdriver` est vrai →

@@ -3,6 +3,23 @@
  * zombie = ajouter une entrée ici + son modèle GLB dans GameAssets
  * (models + animations). Le ZombieManager est générique.
  */
+/** Nom de zone de hitbox. */
+export type HitZoneName = 'head' | 'torso' | 'legs';
+
+/** Une zone de hitbox : forme, placement (fractions de la hauteur du
+ *  zombie) et multiplicateur de dégâts (type COD : tête ×2,5). */
+export interface HitZone {
+  shape: 'sphere' | 'capsule';
+  /** Centre Y en fraction de la hauteur. */
+  y: number;
+  /** Rayon en fraction de la hauteur. */
+  radius: number;
+  /** Longueur de la section centrale (capsule uniquement), fraction hauteur. */
+  length?: number;
+  /** Multiplicateur de dégâts dans cette zone. */
+  multiplier: number;
+}
+
 export interface ZombieConfig {
   id: string;
   /** Clé du modèle dans GameAssets.models / animations. */
@@ -34,6 +51,8 @@ export interface ZombieConfig {
   height: number;
   /** Offset de rotation du modèle si il ne fait pas face à +Z (radians). */
   modelYawOffset: number;
+  /** Zones de hitbox et multiplicateurs de dégâts. */
+  hitZones: Record<HitZoneName, HitZone>;
 }
 
 export const ZOMBIES: Record<string, ZombieConfig> = {
@@ -59,5 +78,12 @@ export const ZOMBIES: Record<string, ZombieConfig> = {
     radius: 0.35,
     height: 1.8,
     modelYawOffset: 0,
+    // Zones calculées en fractions de la hauteur (1,8 m) : couverture
+    // continue de 0,20 m à 1,82 m sans trou entre les zones.
+    hitZones: {
+      head: { shape: 'sphere', y: 0.93, radius: 0.08, multiplier: 2.5 },
+      torso: { shape: 'capsule', y: 0.66, radius: 0.11, length: 0.28, multiplier: 1.0 },
+      legs: { shape: 'capsule', y: 0.3, radius: 0.09, length: 0.36, multiplier: 0.75 },
+    },
   },
 };

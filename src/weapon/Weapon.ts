@@ -320,10 +320,12 @@ export class Weapon {
     if (hits.length > 0) {
       const hit = hits[0];
       endPoint = hit.point.clone();
-      const zombie = this.zombies.findZombie(hit.object);
-      if (zombie) {
-        const killed = this.zombies.hit(zombie, c.damage);
-        this.hud.hitmarker(killed);
+      const hitInfo = this.zombies.findHit(hit.object);
+      if (hitInfo) {
+        // Multiplicateur de zone (tête ×2,5, jambes ×0,75…) — type COD
+        const mult = hitInfo.zombie.config.hitZones[hitInfo.zone].multiplier;
+        const killed = this.zombies.hit(hitInfo.zombie, c.damage * mult);
+        this.hud.hitmarker(killed, hitInfo.zone === 'head');
       } else {
         const drone = this.targets.findDrone(hit.object);
         if (drone) {
@@ -368,6 +370,11 @@ export class Weapon {
     this.rig.resetParts();
     this.hud.setAmmo(this.ammo, this.reserve);
     this.hud.setReloading(false);
+  }
+
+  /** Tir unique de debug (tests headless) : passe par le vrai shoot(). */
+  debugFireOnce(): void {
+    if (this.ammo > 0 && this.reloadTimer <= 0) this.shoot();
   }
 
   /** État de debug (tests headless, debugging) — ne pas utiliser en gameplay. */
