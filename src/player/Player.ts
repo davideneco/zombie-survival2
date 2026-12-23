@@ -44,6 +44,12 @@ export class Player {
     return !this.alive;
   }
 
+  /** Soigne le joueur (medkit) — plafonné à maxHealth. */
+  heal(amount: number): void {
+    if (!this.alive) return;
+    this.health = Math.min(this.health + amount, this.maxHealth);
+  }
+
   private readonly radius = 0.35;
   private readonly height = 1.8;
   private readonly eyeHeight = 1.62;

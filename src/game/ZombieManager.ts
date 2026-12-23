@@ -3,7 +3,7 @@ import { clone as skeletonClone } from 'three/addons/utils/SkeletonUtils.js';
 import { GameAssets } from '../world/assets';
 import { Level } from '../world/Level';
 import { Player } from '../player/Player';
-import { ZombieConfig, HitZone, HitZoneName } from './ZombieConfig';
+import { ZombieConfig, HitZone, HitZoneName, waveParams, WaveParams } from './ZombieConfig';
 
 type ZombieState = 'chase' | 'attack' | 'stagger' | 'dead';
 
@@ -21,12 +21,16 @@ interface Zombie {
   staggerTimer: number;
   /** Temps avant suppression du cadavre. */
   deathTimer: number;
+  /** Vitesse propre (config × multiplicateur de vague). */
+  speed: number;
   config: ZombieConfig;
 }
 
 export interface ZombieCallbacks {
   onPlayerDamage: (amount: number) => void;
   onKill: (points: number) => void;
+  /** Tous les zombies de la vague sont morts. */
+  onWaveCleared: (wave: number) => void;
 }
 
 const TMP_DIR = new THREE.Vector3();
@@ -45,10 +49,13 @@ export class ZombieManager {
   readonly group = new THREE.Group();
   readonly zombies: Zombie[] = [];
 
-  /** Pression de spawn (phase 1 : simple, affiné en phase 2). */
-  private maxAlive = 4;
-  private spawnInterval = 6;
+  /** État de la vague courante (spawn piloté par vagues, phase 2). */
+  private wave = 0;
+  private waveTotal = 0;
+  private spawnedInWave = 0;
+  private waveActive = false;
   private spawnTimer = 0;
+  private params: WaveParams = waveParams(1);
 
   private readonly proto: THREE.Group | null;
   private readonly clips: THREE.AnimationClip[];
@@ -81,8 +88,9 @@ export class ZombieManager {
     scene.add(this.group);
   }
 
-  /** Fait apparaître un zombie à (x, z). Retourne son index. */
-  spawnAt(x: number, z: number): number {
+  /** Fait apparaître un zombie à (x, z). Retourne son index.
+   *  `countInWave` : compte dans le total de la vague courante. */
+  spawnAt(x: number, z: number, countInWave = false): number {
     const root = new THREE.Group();
     root.position.set(x, 0, z);
 
@@ -141,25 +149,44 @@ export class ZombieManager {
       actions,
       current: null,
       state: 'chase',
-      hp: this.config.health,
+      hp: this.config.health * this.params.healthMul,
       attackTimer: 0,
       windupTimer: 0,
       staggerTimer: 0,
       deathTimer: 0,
+      speed: this.config.speed * this.params.speedMul,
       config: this.config,
     };
     this.zombies.push(zombie);
+    if (countInWave) this.spawnedInWave++;
     this.play(zombie, this.config.clips.walk);
     return index;
   }
 
-  /** Spawn initial + réapprovisionnement périodique (pression de vague). */
+  /** Démarre une vague : paramètres de difficulté + spawn immédiat. */
+  startWave(wave: number): void {
+    this.wave = wave;
+    this.params = waveParams(wave);
+    this.waveTotal = this.params.total;
+    this.spawnedInWave = 0;
+    this.waveActive = true;
+    this.spawnTimer = 0; // premier spawn dès la frame suivante
+  }
+
+  /** Zombies restant à tuer dans la vague (non spawnés + vivants). */
+  get remainingInWave(): number {
+    const alive = this.zombies.filter((z) => z.state !== 'dead').length;
+    return Math.max(this.waveTotal - this.spawnedInWave, 0) + alive;
+  }
+
+  /** Spawn initial + réapprovisionnement périodique (phase 1, conservé
+   *  pour les tests) : la boucle de jeu utilise startWave() à la place. */
   reset(): void {
     this.clear();
-    this.spawnTimer = this.spawnInterval;
-    // Deux zombies dès le départ, aux extrémités de l'arène
-    this.spawnAt(-8, -14);
-    this.spawnAt(9, -12);
+    this.waveActive = false;
+    this.wave = 0;
+    this.spawnedInWave = 0;
+    this.waveTotal = 0;
   }
 
   private clear(): void {
@@ -195,20 +222,26 @@ export class ZombieManager {
   debugFreeze = false;
 
   update(dt: number, player: Player): void {
-    // Réapprovisionnement
-    const alive = this.zombies.filter((z) => z.state !== 'dead').length;
-    if (alive < this.maxAlive) {
-      this.spawnTimer -= dt;
-      if (this.spawnTimer <= 0) {
-        this.spawnTimer = this.spawnInterval;
-        this.spawnAwayFrom(player, 10);
+    // --- Spawn piloté par la vague courante ---
+    if (this.waveActive) {
+      const alive = this.zombies.filter((z) => z.state !== 'dead').length;
+      const toSpawn = this.waveTotal - this.spawnedInWave;
+      if (toSpawn > 0 && alive < this.params.maxAlive) {
+        this.spawnTimer -= dt;
+        if (this.spawnTimer <= 0) {
+          this.spawnTimer = this.params.spawnInterval;
+          this.spawnAwayFrom(player, 10, true);
+        }
+      } else if (toSpawn <= 0 && alive === 0) {
+        // Vague terminée : tous spawnés, tous morts
+        this.waveActive = false;
+        this.callbacks.onWaveCleared(this.wave);
       }
     }
 
     for (let i = this.zombies.length - 1; i >= 0; i--) {
       const z = this.zombies[i];
       z.mixer.update(dt);
-      if (this.debugFreeze) continue;
 
       if (z.state === 'dead') {
         z.deathTimer -= dt;
@@ -221,6 +254,8 @@ export class ZombieManager {
         }
         continue;
       }
+
+      if (this.debugFreeze) continue;
 
       const p = z.root.position;
       TMP_DIR.set(player.position.x - p.x, 0, player.position.z - p.z);
@@ -272,8 +307,8 @@ export class ZombieManager {
 
       if (dist > 0.001) {
         TMP_DIR.normalize();
-        p.x += TMP_DIR.x * z.config.speed * dt;
-        p.z += TMP_DIR.z * z.config.speed * dt;
+        p.x += TMP_DIR.x * z.speed * dt;
+        p.z += TMP_DIR.z * z.speed * dt;
         this.faceDir(z, TMP_DIR.x, TMP_DIR.z);
       }
       this.resolveCollisions(z);
@@ -339,7 +374,7 @@ export class ZombieManager {
   }
 
   /** Spawn aléatoire sur un anneau autour du joueur, à distance minimale. */
-  private spawnAwayFrom(player: Player, minDist: number): void {
+  private spawnAwayFrom(player: Player, minDist: number, countInWave = false): void {
     for (let attempt = 0; attempt < 12; attempt++) {
       const angle = Math.random() * Math.PI * 2;
       const radius = minDist + Math.random() * 6;
@@ -347,7 +382,7 @@ export class ZombieManager {
       const z = THREE.MathUtils.clamp(player.position.z + Math.sin(angle) * radius, -17, 17);
       const d = Math.hypot(x - player.position.x, z - player.position.z);
       if (d >= minDist) {
-        this.spawnAt(x, z);
+        this.spawnAt(x, z, countInWave);
         return;
       }
     }
@@ -394,18 +429,30 @@ export class ZombieManager {
     return false;
   }
 
-  /** Spawn de debug (tests headless). */
+  /** Spawn de debug (tests headless) — ne compte pas dans la vague. */
   debugSpawn(x: number, z: number): number {
-    return this.spawnAt(x, z);
+    return this.spawnAt(x, z, false);
+  }
+
+  /** Tue tous les zombies vivants (tests headless : enchaîner les vagues). */
+  debugKillAll(): void {
+    for (const z of this.zombies) {
+      if (z.state !== 'dead') this.hit(z, 99999);
+    }
   }
 
   /** État de debug (tests headless). */
   getDebugState(player?: Player): Record<string, unknown> {
     return {
       count: this.zombies.length,
+      wave: this.wave,
+      waveActive: this.waveActive,
+      waveTotal: this.waveTotal,
+      spawnedInWave: this.spawnedInWave,
+      remaining: this.remainingInWave,
       zombies: this.zombies.map((z) => ({
         state: z.state,
-        hp: z.hp,
+        hp: +z.hp.toFixed(1),
         x: +z.root.position.x.toFixed(2),
         z: +z.root.position.z.toFixed(2),
         dist: player

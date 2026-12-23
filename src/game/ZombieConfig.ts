@@ -55,8 +55,7 @@ export interface ZombieConfig {
   hitZones: Record<HitZoneName, HitZone>;
 }
 
-export const ZOMBIES: Record<string, ZombieConfig> = {
-  // Vinish.Dev « Zombie Walker » — CC BY 4.0 (crédit README).
+export const ZOMBIES: Record<string, ZombieConfig> = {  // Vinish.Dev « Zombie Walker » — CC BY 4.0 (crédit README).
   // Clips du GLB : Idle, Walk, Run, Attack, Bite, Hit, Death, Scream.
   walker: {
     id: 'walker',
@@ -87,3 +86,32 @@ export const ZOMBIES: Record<string, ZombieConfig> = {
     },
   },
 };
+
+/** Paramètres d'une vague de survival (difficulté croissante, plafonnée). */
+export interface WaveParams {
+  /** Nombre total de zombies à spawner dans la vague. */
+  total: number;
+  /** Nombre maximum de zombies vivants simultanément. */
+  maxAlive: number;
+  /** Secondes entre deux spawns. */
+  spawnInterval: number;
+  /** Multiplicateur de vitesse. */
+  speedMul: number;
+  /** Multiplicateur de santé. */
+  healthMul: number;
+}
+
+/**
+ * Courbe de difficulté : vague 1 = 3 zombies lents, puis +2 zombies par
+ * vague, jusqu'à 10 vivants simultanés, vitesse ×1,6 et santé ×2,5 max.
+ */
+export function waveParams(wave: number): WaveParams {
+  const w = Math.max(1, wave);
+  return {
+    total: 3 + 2 * (w - 1),
+    maxAlive: Math.min(3 + Math.floor(w / 2), 10),
+    spawnInterval: Math.max(2.5 - w * 0.15, 1.2),
+    speedMul: Math.min(1 + 0.05 * (w - 1), 1.6),
+    healthMul: Math.min(1 + 0.1 * (w - 1), 2.5),
+  };
+}

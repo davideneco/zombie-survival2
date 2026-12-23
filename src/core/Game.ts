@@ -7,15 +7,17 @@ import { Weapon } from '../weapon/Weapon';
 import { Effects } from '../weapon/Effects';
 import { Targets } from '../game/Targets';
 import { ZombieManager } from '../game/ZombieManager';
-import { ZOMBIES } from '../game/ZombieConfig';
+import { ZOMBIES, waveParams } from '../game/ZombieConfig';
+import { Pickups } from '../game/Pickups';
 import { AudioEngine } from '../audio/AudioEngine';
 import { Hud } from '../ui/Hud';
 import { GameAssets } from '../world/assets';
 import { WEAPONS } from '../weapon/WeaponConfig';
 
-type GameState = 'menu' | 'playing' | 'paused' | 'ended' | 'dead';
+type GameState = 'menu' | 'playing' | 'paused' | 'dead';
 
-const ROUND_DURATION = 60;
+/** Répit entre deux vagues (secondes). */
+const WAVE_INTERMISSION = 5;
 
 /**
  * Orchestrateur de la démo : WebGPURenderer (fallback WebGL2 automatique),
@@ -33,6 +35,7 @@ export class Game {
   private readonly player: Player;
   private readonly zombies: ZombieManager;
   private readonly weapon: Weapon;
+  private readonly pickups: Pickups;
   private readonly effects: Effects;
   private readonly targets: Targets;
   private readonly audio = new AudioEngine();
@@ -40,8 +43,15 @@ export class Game {
 
   private state: GameState = 'menu';
   private score = 0;
-  private timeLeft = ROUND_DURATION;
   private elapsed = 0;
+
+  /** Boucle de vagues (survival, phase 2). */
+  private wave = 1;
+  private wavePhase: 'active' | 'intermission' = 'active';
+  private intermissionTimer = 0;
+
+  /** Accélérateur de temps pour les tests headless (×1 en jeu normal). */
+  debugTimeScale = 1;
 
   /**
    * Factory async : crée le WebGPURenderer (qui bascule automatiquement
@@ -132,6 +142,7 @@ export class Game {
         this.hud.damageFlash();
       },
       onKill: (points) => this.addScore(points),
+      onWaveCleared: (wave) => this.handleWaveCleared(wave),
     });
     this.weapon = new Weapon(
       WEAPONS.m4,
@@ -146,6 +157,10 @@ export class Game {
       this.hud,
       assets,
     );
+    this.pickups = new Pickups(this.scene, assets, {
+      onAmmo: (amount) => this.weapon.addReserve(amount),
+      onHealth: (amount) => this.player.heal(amount),
+    });
 
     // Post-processing TSL : GTAO + bloom + vignette + MSAA
     this.postfx = new PostFX(this.renderer, this.scene, this.camera);
@@ -163,33 +178,38 @@ export class Game {
 
     this.hud.showOverlay(
       'FPS PHOTORÉALISTE',
-      'WebGPU · GTAO · PBR scanné · HDRI · modèles Poly Haven (CC0)',
+      'WebGPU · GTAO · PBR scanné · HDRI · survival zombie',
       'CLIQUE POUR JOUER',
     );
     this.hud.setScore(0);
-    this.hud.setTime(this.timeLeft);
+    this.hud.setWave(1, waveParams(1).total);
 
     this.renderer.setAnimationLoop(() => this.loop());
   }
 
   private loop(): void {
     this.timer.update();
-    const dt = Math.min(this.timer.getDelta(), 0.05);
+    const dt = Math.min(this.timer.getDelta(), 0.05) * this.debugTimeScale;
     this.elapsed += dt;
 
     if (this.state === 'playing') {
-      this.timeLeft -= dt;
-      if (this.timeLeft <= 0) {
-        this.timeLeft = 0;
-        this.endGame();
-      }
       this.player.update(dt);
       this.zombies.update(dt, this.player);
       this.weapon.update(dt, true);
-      this.hud.setTime(this.timeLeft);
+      this.pickups.update(dt, this.elapsed, this.player);
       // Sync santé à chaque frame (écriture DOM cachée dans Hud) : quelle
       // que soit la source de dégâts, la barre reste à jour.
       this.hud.setHealth(this.player.health, this.player.maxHealth);
+
+      // --- Boucle de vagues ---
+      if (this.wavePhase === 'active') {
+        this.hud.setWave(this.wave, this.zombies.remainingInWave);
+      } else {
+        this.intermissionTimer -= dt;
+        this.hud.setWaveIntermission(this.wave + 1, this.intermissionTimer);
+        if (this.intermissionTimer <= 0) this.startNextWave();
+      }
+
       if (!this.player.alive) this.onPlayerDeath();
     } else {
       this.weapon.update(dt, false);
@@ -231,7 +251,7 @@ export class Game {
 
   private handleButton(): void {
     this.audio.ensure();
-    if (this.state === 'menu' || this.state === 'ended' || this.state === 'dead') {
+    if (this.state === 'menu' || this.state === 'dead') {
       this.startGame();
     } else if (this.state === 'paused') {
       this.input.requestLock();
@@ -240,25 +260,35 @@ export class Game {
 
   private startGame(): void {
     this.score = 0;
-    this.timeLeft = ROUND_DURATION;
     this.hud.setScore(0);
-    this.hud.setTime(this.timeLeft);
     this.player.reset();
     this.hud.setHealth(this.player.health, this.player.maxHealth);
     this.weapon.reset();
     this.targets.reset();
     this.zombies.reset();
+    this.pickups.reset();
+    this.wave = 1;
+    this.wavePhase = 'active';
+    this.zombies.startWave(1);
+    this.hud.setWave(1, this.zombies.remainingInWave);
     this.state = 'playing';
     this.hud.hideOverlay();
     this.hud.showHud(true);
     this.input.requestLock();
   }
 
-  private endGame(): void {
-    this.state = 'ended';
-    if (document.pointerLockElement) document.exitPointerLock();
-    this.hud.showHud(false);
-    this.hud.showOverlay('TEMPS ÉCOULÉ', `Score final : ${this.score} points`, 'REJOUER');
+  /** Vague terminée : bonus de score + répit avant la suivante. */
+  private handleWaveCleared(wave: number): void {
+    this.addScore(wave * 50); // bonus de vague
+    this.wavePhase = 'intermission';
+    this.intermissionTimer = WAVE_INTERMISSION;
+  }
+
+  private startNextWave(): void {
+    this.wave++;
+    this.wavePhase = 'active';
+    this.zombies.startWave(this.wave);
+    this.hud.setWave(this.wave, this.zombies.remainingInWave);
   }
 
   /** Mort du joueur (survival) : overlay dédié, la partie est perdue. */
@@ -268,7 +298,7 @@ export class Game {
     this.hud.showHud(false);
     this.hud.showOverlay(
       'VOUS ÊTES MORT',
-      `Score final : ${this.score} points`,
+      `Vague atteinte : ${this.wave} · Score final : ${this.score} points`,
       'REJOUER',
     );
   }
@@ -291,7 +321,10 @@ export class Game {
     return {
       state: this.state,
       score: this.score,
-      timeLeft: +this.timeLeft.toFixed(2),
+      wave: this.wave,
+      wavePhase: this.wavePhase,
+      intermissionTimer: +this.intermissionTimer.toFixed(2),
+      elapsed: +this.elapsed.toFixed(2),
       keys: [...this.input.keys],
       locked: this.input.locked,
       player: {
@@ -309,7 +342,13 @@ export class Game {
       },
       weapon: this.weapon.getDebugState(),
       zombies: this.zombies.getDebugState(this.player),
+      pickups: this.pickups.getDebugState(),
     };
+  }
+
+  /** Tue tous les zombies vivants (tests headless : enchaîner les vagues). */
+  debugKillAllZombies(): void {
+    this.zombies.debugKillAll();
   }
 
   /** Spawn de debug d'un zombie (tests headless). */
@@ -325,6 +364,11 @@ export class Game {
   /** Gèle/dégèle les zombies (tests headless déterministes). */
   debugFreezeZombies(v: boolean): void {
     this.zombies.debugFreeze = v;
+  }
+
+  /** Accélère le temps de jeu (tests headless : rendu software très lent). */
+  debugSetTimeScale(v: number): void {
+    this.debugTimeScale = Math.max(0.1, Math.min(v, 20));
   }
 
   /**

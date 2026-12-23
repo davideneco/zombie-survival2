@@ -1,11 +1,12 @@
 # FPS Photoréaliste — Démo navigateur (Three.js r188 · WebGPU + TSL + TRAA)
 
-Démo de FPS jouable dans le navigateur : **WebGPURenderer** (fallback
-WebGL2 automatique), post-processing **TSL** avec **GTAO temporel**
+Démo de FPS survival zombie jouable dans le navigateur : **WebGPURenderer**
+(fallback WebGL2 automatique), post-processing **TSL** avec **GTAO temporel**
 débruité par **TRAA**, matériaux PBR **scannés**, **modèles glTF/GLB**
-(Poly Haven + Poly Pizza, CC0/CC-BY), éclairage **HDRI réel**,
+(Poly Haven + Poly Pizza + Vinish.Dev, CC0/CC-BY), éclairage **HDRI réel**,
 **système d'arme data-driven avec reload animé** (chargeur, culasse,
-poignée de culasse) et **audio procédural réaliste** (détonation en
+poignée de culasse), **zombies animés en vagues** (IA poursuite/attaque,
+hitbox à zones) et **audio procédural réaliste** (détonation en
 couches + réverbération à convolution).
 
 ## Lancer la démo
@@ -33,8 +34,11 @@ téléchargement requis au build.
 | Sauter | Espace |
 | Pause | Échap |
 
-But : détruire un maximum de drones en 60 secondes (100 pts par drone,
-3 impacts, respawn après 2,5 s).
+But : **survivre aux vagues de zombies** le plus longtemps possible
+(vague 1 = 3 zombies, +2 par vague, difficulté croissante plafonnée ;
+100 pts par kill + bonus de vague ; caisses de munitions +60 reserve et
+medkits +40 PV à ramasser dans l'arène ; headshots ×2,5). La partie ne
+se termine que par la mort du joueur.
 
 ## Système d'arme data-driven
 
@@ -100,9 +104,11 @@ src/
 │   └── Effects.ts      # traceurs, particules (quads instanciés), décals
 ├── game/              # Targets.ts : drones quadcopter (rotors animés)
 │                      # ZombieManager.ts + ZombieConfig.ts : zombies
-│                      #   (spawn, poursuite, attaque à windup, stagger,
-│                      #   anim de mort, hitbox à zones tête/torse/jambes
-│                      #   avec multiplicateurs de dégâts type COD)
+│                      #   (spawn piloté par vagues, poursuite, attaque à
+│                      #   windup, stagger, anim de mort, hitbox à zones
+│                      #   tête/torse/jambes ×2,5/×1/×0,75) + waveParams()
+│                      # Pickups.ts : caisses de munitions (+60 reserve) et
+│                      #   medkits (+40 PV) à ramasser, respawn différé
 ├── audio/
 │   └── AudioEngine.ts # détonation en couches + réverb à convolution (IR générée)
 │                      #   + reloadSequence synchronisé avec la timeline
@@ -212,7 +218,14 @@ node .cache/verify_zombies.cjs # zombies : spawn, poursuite, attaque,
                                #   mort sous les balles, score
 node .cache/verify_zones.cjs   # hitbox à zones : tête ×2,5 / torse ×1 /
                                #   jambes ×0,75 (dégâts exacts vérifiés)
+node .cache/verify_waves.cjs   # phase 2 survival : vagues qui enchaînent,
+                               #   bonus de score, HUD, pickups munitions/soins
 ```
+
+> **Tests et temps de jeu** : le rendu software headless tourne à ~1 fps.
+> `Game.debugSetTimeScale(n)` accélère le temps de jeu pour les tests
+> (dt multiplié, plafonné à ×20) et `debugFreezeZombies(true)` fige l'IA
+> pour des assertions déterministes.
 
 > **Sécurité souris** : sous Puppeteer, `navigator.webdriver` est vrai →
 > `Input` passe en mode `noLock` (lock simulé, `requestPointerLock` jamais

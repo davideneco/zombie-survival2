@@ -63,7 +63,9 @@ export class Weapon {
     assets: GameAssets,
   ) {
     this.ammo = config.magSize;
-    this.reserve = config.reserveMax;
+    // Économie survival : on ne démarre qu'avec la moitié de la réserve,
+    // les caisses de munitions à ramasser complètent.
+    this.reserve = Math.floor(config.reserveMax / 2);
     this.hipPosition = new THREE.Vector3(...config.hipPosition);
     this.adsPosition = new THREE.Vector3(...config.adsPosition);
 
@@ -341,6 +343,12 @@ export class Weapon {
     this.effects.tracer(muzzlePos, endPoint);
   }
 
+  /** Ajoute des munitions en reserve (pickup) — plafonné à reserveMax. */
+  addReserve(amount: number): void {
+    this.reserve = Math.min(this.reserve + amount, this.config.reserveMax);
+    this.hud.setAmmo(this.ammo, this.reserve);
+  }
+
   private startReload(): void {
     if (this.reloadTimer > 0 || this.ammo >= this.config.magSize || this.reserve <= 0) return;
     this.reloadTimer = this.config.reloadDuration;
@@ -360,7 +368,7 @@ export class Weapon {
 
   reset(): void {
     this.ammo = this.config.magSize;
-    this.reserve = this.config.reserveMax;
+    this.reserve = Math.floor(this.config.reserveMax / 2);
     this.reloadTimer = 0;
     this.reloadElapsed = 0;
     this.recoil = 0;

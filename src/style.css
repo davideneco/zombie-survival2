@@ -86,13 +86,25 @@ html, body {
   font-variant-numeric: tabular-nums;
 }
 
-#timer {
+#wave {
   position: absolute;
   top: 12px;
   left: 50%;
   transform: translateX(-50%);
-  font-size: 28px;
+  text-align: center;
+}
+
+#wave-title {
+  font-size: 26px;
   font-weight: 600;
+  letter-spacing: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+#wave-sub {
+  font-size: 14px;
+  letter-spacing: 2px;
+  color: #ffcc66;
   font-variant-numeric: tabular-nums;
 }
 

@@ -3,7 +3,8 @@ export class Hud {
   private readonly crosshair = document.getElementById('crosshair')!;
   private readonly hitmarkerEl = document.getElementById('hitmarker')!;
   private readonly scoreEl = document.getElementById('score')!;
-  private readonly timerEl = document.getElementById('timer')!;
+  private readonly waveTitleEl = document.getElementById('wave-title')!;
+  private readonly waveSubEl = document.getElementById('wave-sub')!;
   private readonly ammoMagEl = document.getElementById('ammo-mag')!;
   private readonly ammoReserveEl = document.getElementById('ammo-reserve')!;
   private readonly reloadEl = document.getElementById('reload-indicator')!;
@@ -30,9 +31,19 @@ export class Hud {
     this.scoreEl.textContent = `SCORE ${score}`;
   }
 
-  setTime(seconds: number): void {
-    this.timerEl.textContent = String(Math.max(Math.ceil(seconds), 0));
-    this.timerEl.style.color = seconds <= 10 ? '#ff6666' : '#ffffff';
+  /** Affichage de la vague courante : titre + zombies restants. */
+  setWave(wave: number, remaining: number): void {
+    this.waveTitleEl.textContent = `VAGUE ${wave}`;
+    this.waveSubEl.textContent =
+      remaining > 0 ? `${remaining} restant${remaining > 1 ? 's' : ''}` : 'Vague terminée !';
+    this.waveSubEl.style.color = remaining > 0 ? '#ffcc66' : '#7ee787';
+  }
+
+  /** Compte à rebours entre deux vagues. */
+  setWaveIntermission(nextWave: number, seconds: number): void {
+    this.waveTitleEl.textContent = `VAGUE ${nextWave}`;
+    this.waveSubEl.textContent = `arrive dans ${Math.max(Math.ceil(seconds), 0)}…`;
+    this.waveSubEl.style.color = '#9fb2c8';
   }
 
   setSpread(px: number): void {
