@@ -24,8 +24,15 @@ async function boot(): Promise<void> {
     if (button) button.disabled = false;
   } catch (err) {
     console.error(err);
+    const msg = (err as Error).message;
+    // Contexte graphique impossible à créer : limite de contextes WebGL
+    // du navigateur (trop d'onglets du jeu ouverts) ou processus GPU en
+    // erreur — message explicite plutôt que l'erreur three.js brute.
+    const friendly = /getSupportedExtensions|getContext|webgl|webgpu/i.test(msg)
+      ? 'Graphiques indisponibles : fermez les autres onglets du jeu (le navigateur limite les contextes WebGL) ou redémarrez le navigateur, puis rechargez cette page.'
+      : `Erreur de chargement : ${msg}`;
     if (overlayText) {
-      overlayText.textContent = `Erreur de chargement : ${(err as Error).message}`;
+      overlayText.textContent = friendly;
     }
   }
 }
