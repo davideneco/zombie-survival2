@@ -3,6 +3,7 @@ import { Input } from '../core/Input';
 import { Player } from '../player/Player';
 import { Level } from '../world/Level';
 import { Targets } from '../game/Targets';
+import { ZombieManager } from '../game/ZombieManager';
 import { Effects } from './Effects';
 import { AudioEngine } from '../audio/AudioEngine';
 import { Hud } from '../ui/Hud';
@@ -55,6 +56,7 @@ export class Weapon {
     private readonly player: Player,
     private readonly level: Level,
     private readonly targets: Targets,
+    private readonly zombies: ZombieManager,
     private readonly effects: Effects,
     private readonly audio: AudioEngine,
     private readonly hud: Hud,
@@ -308,7 +310,7 @@ export class Weapon {
     this.raycaster.set(origin, dir);
     this.raycaster.far = 120;
     const hits = this.raycaster.intersectObjects(
-      [...this.level.shootables, this.targets.group],
+      [...this.level.shootables, this.targets.group, this.zombies.group],
       true,
     );
 
@@ -318,14 +320,20 @@ export class Weapon {
     if (hits.length > 0) {
       const hit = hits[0];
       endPoint = hit.point.clone();
-      const drone = this.targets.findDrone(hit.object);
-      if (drone) {
-        const destroyed = this.targets.hit(drone, c.damage);
-        this.hud.hitmarker(destroyed);
-      } else if (hit.face) {
-        const normal = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
-        this.effects.impact(hit.point, normal);
-        this.audio.impact();
+      const zombie = this.zombies.findZombie(hit.object);
+      if (zombie) {
+        const killed = this.zombies.hit(zombie, c.damage);
+        this.hud.hitmarker(killed);
+      } else {
+        const drone = this.targets.findDrone(hit.object);
+        if (drone) {
+          const destroyed = this.targets.hit(drone, c.damage);
+          this.hud.hitmarker(destroyed);
+        } else if (hit.face) {
+          const normal = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
+          this.effects.impact(hit.point, normal);
+          this.audio.impact();
+        }
       }
     }
     this.effects.tracer(muzzlePos, endPoint);

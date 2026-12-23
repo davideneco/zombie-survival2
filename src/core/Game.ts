@@ -6,6 +6,8 @@ import { Player } from '../player/Player';
 import { Weapon } from '../weapon/Weapon';
 import { Effects } from '../weapon/Effects';
 import { Targets } from '../game/Targets';
+import { ZombieManager } from '../game/ZombieManager';
+import { ZOMBIES } from '../game/ZombieConfig';
 import { AudioEngine } from '../audio/AudioEngine';
 import { Hud } from '../ui/Hud';
 import { GameAssets } from '../world/assets';
@@ -29,6 +31,7 @@ export class Game {
   private readonly input: Input;
   private readonly level: Level;
   private readonly player: Player;
+  private readonly zombies: ZombieManager;
   private readonly weapon: Weapon;
   private readonly effects: Effects;
   private readonly targets: Targets;
@@ -122,6 +125,14 @@ export class Game {
       assets,
     );
     this.player = new Player(this.camera, this.input, this.level);
+    this.zombies = new ZombieManager(this.scene, this.level, assets, ZOMBIES.walker, {
+      onPlayerDamage: (amount) => {
+        if (this.state !== 'playing') return;
+        this.player.takeDamage(amount);
+        this.hud.damageFlash();
+      },
+      onKill: (points) => this.addScore(points),
+    });
     this.weapon = new Weapon(
       WEAPONS.m4,
       this.camera,
@@ -129,6 +140,7 @@ export class Game {
       this.player,
       this.level,
       this.targets,
+      this.zombies,
       this.effects,
       this.audio,
       this.hud,
@@ -172,6 +184,7 @@ export class Game {
         this.endGame();
       }
       this.player.update(dt);
+      this.zombies.update(dt, this.player);
       this.weapon.update(dt, true);
       this.hud.setTime(this.timeLeft);
       // Sync santé à chaque frame (écriture DOM cachée dans Hud) : quelle
@@ -234,6 +247,7 @@ export class Game {
     this.hud.setHealth(this.player.health, this.player.maxHealth);
     this.weapon.reset();
     this.targets.reset();
+    this.zombies.reset();
     this.state = 'playing';
     this.hud.hideOverlay();
     this.hud.showHud(true);
@@ -294,7 +308,27 @@ export class Game {
         alive: this.player.alive,
       },
       weapon: this.weapon.getDebugState(),
+      zombies: this.zombies.getDebugState(this.player),
     };
+  }
+
+  /** Spawn de debug d'un zombie (tests headless). */
+  debugSpawnZombie(x: number, z: number): void {
+    this.zombies.debugSpawn(x, z);
+  }
+
+  /**
+   * Vise un point du monde (tests headless) : ajuste yaw/pitch du joueur
+   * pour que la caméra regarde (x, y, z).
+   */
+  debugAimAt(x: number, y: number, z: number): void {
+    const origin = this.camera.getWorldPosition(new THREE.Vector3());
+    const dx = x - origin.x;
+    const dy = y - origin.y;
+    const dz = z - origin.z;
+    const len = Math.hypot(dx, dy, dz) || 1;
+    this.player.pitch = Math.asin(THREE.MathUtils.clamp(dy / len, -1, 1));
+    this.player.yaw = Math.atan2(-dx, -dz);
   }
 
   /**

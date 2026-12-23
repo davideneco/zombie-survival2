@@ -16,6 +16,8 @@ export interface GameAssets {
   hdri: THREE.Texture;
   /** Prototypes de modèles (clonés par le niveau, l'arme et les cibles). */
   models: Record<string, THREE.Group>;
+  /** Clips d'animation par modèle (zombies : Idle, Walk, Attack, Death…). */
+  animations: Record<string, THREE.AnimationClip[]>;
 }
 
 interface TextureDef {
@@ -47,10 +49,12 @@ const MODEL_IDS = [
   'plastic_crate_01',
 ];
 
-/** Modèles GLB (Poly Pizza / archive Google Poly) : arme et drone. */
+/** Modèles GLB : arme et drone (Poly Pizza / archive Google Poly),
+ *  zombie (Vinish.Dev, CC BY 4.0 — crédit dans le README). */
 const GLB_MODELS: Record<string, string> = {
   weapon_m4: '/assets/models/weapon_m4/weapon_m4.glb',
   drone_quad: '/assets/models/drone_quad/drone_quad.glb',
+  zombie_walker: '/assets/models/zombie_walker/zombie_walker.glb',
 };
 
 const HDRI_URL = '/assets/hdri/kloofendal_48d_partly_cloudy_puresky_1k.hdr';
@@ -166,6 +170,7 @@ export async function loadAssets(onProgress?: (ratio: number) => void): Promise<
 
   const sets: Partial<Record<TextureDef['key'], PBRSet>> = {};
   const models: Record<string, THREE.Group> = {};
+  const animations: Record<string, THREE.AnimationClip[]> = {};
 
   const textureJobs = TEXTURE_DEFS.map(async (def) => {
     const dir = `/assets/textures/${def.id}`;
@@ -206,6 +211,7 @@ const gunMetalReady = Promise.all(textureJobs).then(() => sets.gunMetal!);
     if (key === 'weapon_m4') enhanceWeaponMaterials(model, await gunMetalReady);
     if (key === 'drone_quad') enhanceDroneMaterials(model);
     models[key] = model;
+    animations[key] = gltf.animations;
   });
 
   const [, hdri] = await Promise.all([
@@ -219,6 +225,7 @@ const gunMetalReady = Promise.all(textureJobs).then(() => sets.gunMetal!);
     gunMetal: sets.gunMetal!,
     hdri,
     models,
+    animations,
   };
 }
 

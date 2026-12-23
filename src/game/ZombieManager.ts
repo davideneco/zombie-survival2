@@ -1,0 +1,402 @@
+import * as THREE from 'three/webgpu';
+import { clone as skeletonClone } from 'three/addons/utils/SkeletonUtils.js';
+import { GameAssets } from '../world/assets';
+import { Level } from '../world/Level';
+import { Player } from '../player/Player';
+import { ZombieConfig } from './ZombieConfig';
+
+type ZombieState = 'chase' | 'attack' | 'stagger' | 'dead';
+
+interface Zombie {
+  root: THREE.Group;
+  mixer: THREE.AnimationMixer;
+  actions: Record<string, THREE.AnimationAction>;
+  current: string | null;
+  state: ZombieState;
+  hp: number;
+  /** Cooldown avant le prochain coup. */
+  attackTimer: number;
+  /** Coup en préparation (windup) : compte à rebours avant l'impact. */
+  windupTimer: number;
+  staggerTimer: number;
+  /** Temps avant suppression du cadavre. */
+  deathTimer: number;
+  config: ZombieConfig;
+}
+
+export interface ZombieCallbacks {
+  onPlayerDamage: (amount: number) => void;
+  onKill: (points: number) => void;
+}
+
+const TMP_DIR = new THREE.Vector3();
+
+/**
+ * Gestionnaire de zombies (survival) : spawn, IA de poursuite simple,
+ * attaque au contact avec windup, stagger aux impacts, animation de mort
+ * puis suppression du cadavre. Data-driven via ZombieConfig.
+ *
+ * Le raycast des tirs ne teste PAS le skinned mesh (85k triangles) mais
+ * une hitbox capsule invisible par zombie — performant et robuste.
+ * Phase 1 : poursuite directe + évitement par push-out AABB. Le
+ * pathfinding (navmesh) arrive en phase 3.
+ */
+export class ZombieManager {
+  readonly group = new THREE.Group();
+  readonly zombies: Zombie[] = [];
+
+  /** Pression de spawn (phase 1 : simple, affiné en phase 2). */
+  private maxAlive = 4;
+  private spawnInterval = 6;
+  private spawnTimer = 0;
+
+  private readonly proto: THREE.Group | null;
+  private readonly clips: THREE.AnimationClip[];
+  private readonly hitboxGeo: THREE.CapsuleGeometry;
+
+  constructor(
+    scene: THREE.Scene,
+    private readonly level: Level,
+    assets: GameAssets,
+    private readonly config: ZombieConfig,
+    private readonly callbacks: ZombieCallbacks,
+  ) {
+    this.proto = assets.models[config.modelKey] ?? null;
+    this.clips = assets.animations[config.modelKey] ?? [];
+    if (!this.proto) console.warn(`[Zombies] Modèle "${config.modelKey}" manquant`);
+    if (this.clips.length === 0) console.warn(`[Zombies] Aucune animation pour "${config.modelKey}"`);
+
+    this.hitboxGeo = new THREE.CapsuleGeometry(
+      config.radius,
+      Math.max(config.height - 2 * config.radius, 0.1),
+      4,
+      8,
+    );
+    scene.add(this.group);
+  }
+
+  /** Fait apparaître un zombie à (x, z). Retourne son index. */
+  spawnAt(x: number, z: number): number {
+    const root = new THREE.Group();
+    root.position.set(x, 0, z);
+
+    if (this.proto) {
+      const model = skeletonClone(this.proto);
+
+      // Normalisation : hauteur cible = config.height
+      const box = new THREE.Box3().setFromObject(model);
+      const size = box.getSize(new THREE.Vector3());
+      const s = size.y > 0 ? this.config.height / size.y : 1;
+      model.scale.setScalar(s);
+      model.updateMatrixWorld(true);
+
+      // Le modèle est posé au sol, centré en X/Z sur le root
+      const scaled = new THREE.Box3().setFromObject(model);
+      const center = scaled.getCenter(new THREE.Vector3());
+      model.position.set(-center.x, -scaled.min.y, -center.z);
+
+      // Le skinned mesh ne sert qu'au rendu : on désactive son raycast
+      // (la hitbox capsule ci-dessous fait le travail, bien moins chère).
+      model.traverse((o) => {
+        const mesh = o as THREE.Mesh;
+        if (mesh.isMesh) {
+          mesh.castShadow = true;
+          mesh.receiveShadow = true;
+          mesh.frustumCulled = false; // bounding sphere skinnée souvent fausse
+          mesh.raycast = () => {};
+        }
+      });
+      root.add(model);
+    }
+
+    // Hitbox capsule invisible : c'est elle que le raycast des tirs teste.
+    const hitbox = new THREE.Mesh(
+      this.hitboxGeo,
+      new THREE.MeshBasicMaterial({ visible: false }),
+    );
+    hitbox.position.y = this.config.height / 2;
+    hitbox.visible = false; // non rendu ; le raycast teste quand même la géométrie
+    root.add(hitbox);
+
+    const index = this.zombies.length;
+    root.userData.zombieIndex = index;
+    this.group.add(root);
+
+    const mixer = new THREE.AnimationMixer(root);
+    const actions: Record<string, THREE.AnimationAction> = {};
+    for (const clip of this.clips) {
+      actions[clip.name] = mixer.clipAction(clip);
+    }
+
+    const zombie: Zombie = {
+      root,
+      mixer,
+      actions,
+      current: null,
+      state: 'chase',
+      hp: this.config.health,
+      attackTimer: 0,
+      windupTimer: 0,
+      staggerTimer: 0,
+      deathTimer: 0,
+      config: this.config,
+    };
+    this.zombies.push(zombie);
+    this.play(zombie, this.config.clips.walk);
+    return index;
+  }
+
+  /** Spawn initial + réapprovisionnement périodique (pression de vague). */
+  reset(): void {
+    this.clear();
+    this.spawnTimer = this.spawnInterval;
+    // Deux zombies dès le départ, aux extrémités de l'arène
+    this.spawnAt(-8, -14);
+    this.spawnAt(9, -12);
+  }
+
+  private clear(): void {
+    for (const z of this.zombies) {
+      this.group.remove(z.root);
+      z.mixer.stopAllAction();
+    }
+    this.zombies.length = 0;
+  }
+
+  private play(z: Zombie, name: string, once = false): void {
+    const next = z.actions[name];
+    if (!next) return;
+    const prev = z.current ? z.actions[z.current] : null;
+    if (z.current === name && !once) return;
+    // Animation "once" déjà jouée (ex. attaque enchaînée) : on la relance.
+    if (z.current === name && once) {
+      next.reset().play();
+      return;
+    }
+    next.reset();
+    next.setLoop(once ? THREE.LoopOnce : THREE.LoopRepeat, once ? 1 : Infinity);
+    next.clampWhenFinished = once;
+    next.enabled = true;
+    if (prev && prev !== next) {
+      next.crossFadeFrom(prev, 0.2, false);
+    }
+    next.play();
+    z.current = name;
+  }
+
+  update(dt: number, player: Player): void {
+    // Réapprovisionnement
+    const alive = this.zombies.filter((z) => z.state !== 'dead').length;
+    if (alive < this.maxAlive) {
+      this.spawnTimer -= dt;
+      if (this.spawnTimer <= 0) {
+        this.spawnTimer = this.spawnInterval;
+        this.spawnAwayFrom(player, 10);
+      }
+    }
+
+    for (let i = this.zombies.length - 1; i >= 0; i--) {
+      const z = this.zombies[i];
+      z.mixer.update(dt);
+
+      if (z.state === 'dead') {
+        z.deathTimer -= dt;
+        if (z.deathTimer <= 0) {
+          this.group.remove(z.root);
+          z.mixer.stopAllAction();
+          this.zombies.splice(i, 1);
+          // Réindexe les userData.zombieIndex
+          this.zombies.forEach((zz, j) => (zz.root.userData.zombieIndex = j));
+        }
+        continue;
+      }
+
+      const p = z.root.position;
+      TMP_DIR.set(player.position.x - p.x, 0, player.position.z - p.z);
+      const dist = TMP_DIR.length();
+
+      if (z.state === 'stagger') {
+        z.staggerTimer -= dt;
+        if (z.staggerTimer <= 0) {
+          z.state = 'chase';
+          this.play(z, z.config.clips.walk);
+        }
+        continue;
+      }
+
+      if (z.state === 'attack') {
+        // Face au joueur pendant l'attaque
+        this.faceDir(z, TMP_DIR.x, TMP_DIR.z);
+        z.windupTimer -= dt;
+        z.attackTimer -= dt;
+        if (z.windupTimer <= 0) {
+          // Impact : le joueur est-il toujours à portée ?
+          if (dist <= z.config.attackRange * 1.25 && player.alive) {
+            this.callbacks.onPlayerDamage(z.config.damage);
+          }
+          z.windupTimer = Infinity; // un seul impact par attaque
+        }
+        if (z.attackTimer <= 0) {
+          z.state = dist <= z.config.attackRange ? 'attack' : 'chase';
+          if (z.state === 'chase') this.play(z, z.config.clips.walk);
+          else {
+            // Remet une attaque si le joueur reste au contact
+            z.attackTimer = z.config.attackCooldown;
+            z.windupTimer = z.config.attackWindup;
+            this.play(z, z.config.clips.attack, true);
+          }
+        }
+        continue;
+      }
+
+      // --- chase ---
+      z.attackTimer = Math.max(z.attackTimer - dt, 0);
+      if (dist <= z.config.attackRange && z.attackTimer <= 0 && player.alive) {
+        z.state = 'attack';
+        z.attackTimer = z.config.attackCooldown;
+        z.windupTimer = z.config.attackWindup;
+        this.play(z, z.config.clips.attack, true);
+        continue;
+      }
+
+      if (dist > 0.001) {
+        TMP_DIR.normalize();
+        p.x += TMP_DIR.x * z.config.speed * dt;
+        p.z += TMP_DIR.z * z.config.speed * dt;
+        this.faceDir(z, TMP_DIR.x, TMP_DIR.z);
+      }
+      this.resolveCollisions(z);
+    }
+
+    // Séparation zombie/zombie (évite l'empilement)
+    for (let i = 0; i < this.zombies.length; i++) {
+      const a = this.zombies[i];
+      if (a.state === 'dead') continue;
+      for (let j = i + 1; j < this.zombies.length; j++) {
+        const b = this.zombies[j];
+        if (b.state === 'dead') continue;
+        const dx = b.root.position.x - a.root.position.x;
+        const dz = b.root.position.z - a.root.position.z;
+        const minDist = a.config.radius + b.config.radius;
+        const d2 = dx * dx + dz * dz;
+        if (d2 > 0.0001 && d2 < minDist * minDist) {
+          const d = Math.sqrt(d2);
+          const push = ((minDist - d) / d) * 0.5;
+          a.root.position.x -= dx * push;
+          a.root.position.z -= dz * push;
+          b.root.position.x += dx * push;
+          b.root.position.z += dz * push;
+        }
+      }
+    }
+  }
+
+  private faceDir(z: Zombie, dx: number, dz: number): void {
+    if (dx * dx + dz * dz < 1e-8) return;
+    // Le modèle fait face à +Z : rotation.y = atan2(dx, dz)
+    z.root.rotation.y = Math.atan2(dx, dz) + z.config.modelYawOffset;
+  }
+
+  /** Push-out cercle vs AABB des colliders du niveau (évitement simple). */
+  private resolveCollisions(z: Zombie): void {
+    const p = z.root.position;
+    const r = z.config.radius;
+    for (const c of this.level.colliders) {
+      if (p.y >= c.max.y - 0.05) continue; // au-dessus du collider
+      const cx = Math.max(c.min.x, Math.min(p.x, c.max.x));
+      const cz = Math.max(c.min.z, Math.min(p.z, c.max.z));
+      let dx = p.x - cx;
+      let dz = p.z - cz;
+      const d2 = dx * dx + dz * dz;
+      if (d2 >= r * r) continue;
+      if (d2 > 1e-8) {
+        const d = Math.sqrt(d2);
+        const push = (r - d) / d;
+        p.x += dx * push;
+        p.z += dz * push;
+      } else {
+        // Centre dans la boîte : sortir par l'axe le moins pénétrant
+        const penX = Math.min(p.x - c.min.x, c.max.x - p.x);
+        const penZ = Math.min(p.z - c.min.z, c.max.z - p.z);
+        if (penX < penZ) {
+          p.x = p.x - c.min.x < c.max.x - p.x ? c.min.x - r : c.max.x + r;
+        } else {
+          p.z = p.z - c.min.z < c.max.z - p.z ? c.min.z - r : c.max.z + r;
+        }
+      }
+    }
+  }
+
+  /** Spawn aléatoire sur un anneau autour du joueur, à distance minimale. */
+  private spawnAwayFrom(player: Player, minDist: number): void {
+    for (let attempt = 0; attempt < 12; attempt++) {
+      const angle = Math.random() * Math.PI * 2;
+      const radius = minDist + Math.random() * 6;
+      const x = THREE.MathUtils.clamp(player.position.x + Math.cos(angle) * radius, -17, 17);
+      const z = THREE.MathUtils.clamp(player.position.z + Math.sin(angle) * radius, -17, 17);
+      const d = Math.hypot(x - player.position.x, z - player.position.z);
+      if (d >= minDist) {
+        this.spawnAt(x, z);
+        return;
+      }
+    }
+  }
+
+  /** Remonte la hiérarchie parente pour retrouver le zombie touché. */
+  findZombie(object: THREE.Object3D | null): Zombie | null {
+    let o: THREE.Object3D | null = object;
+    while (o) {
+      if (o.userData.zombieIndex !== undefined) {
+        return this.zombies[o.userData.zombieIndex as number] ?? null;
+      }
+      o = o.parent;
+    }
+    return null;
+  }
+
+  /** @returns true si ce coup tue le zombie. */
+  hit(z: Zombie, damage: number): boolean {
+    if (z.state === 'dead') return false;
+    z.hp -= damage;
+    if (z.hp <= 0) {
+      z.state = 'dead';
+      z.deathTimer = 4; // anim de mort + cadavre visible quelques secondes
+      this.play(z, z.config.clips.death, true);
+      // Le cadavre ne doit plus bloque les tirs (hitbox désactivée)
+      z.root.traverse((o) => {
+        if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).raycast = () => {};
+      });
+      this.callbacks.onKill(z.config.score);
+      return true;
+    }
+    // Stagger bref : l'anim Hit interrompt la poursuite
+    z.state = 'stagger';
+    z.staggerTimer = 0.35;
+    this.play(z, z.config.clips.hit, true);
+    return false;
+  }
+
+  /** Spawn de debug (tests headless). */
+  debugSpawn(x: number, z: number): number {
+    return this.spawnAt(x, z);
+  }
+
+  /** État de debug (tests headless). */
+  getDebugState(player?: Player): Record<string, unknown> {
+    return {
+      count: this.zombies.length,
+      zombies: this.zombies.map((z) => ({
+        state: z.state,
+        hp: z.hp,
+        x: +z.root.position.x.toFixed(2),
+        z: +z.root.position.z.toFixed(2),
+        dist: player
+          ? +Math.hypot(
+              z.root.position.x - player.position.x,
+              z.root.position.z - player.position.z,
+            ).toFixed(2)
+          : null,
+      })),
+    };
+  }
+}

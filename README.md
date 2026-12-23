@@ -99,6 +99,9 @@ src/
 │   │                   #   culasse (cycle au tir + hold-open à vide), layer 1
 │   └── Effects.ts      # traceurs, particules (quads instanciés), décals
 ├── game/              # Targets.ts : drones quadcopter (rotors animés)
+│                      # ZombieManager.ts + ZombieConfig.ts : zombies
+│                      #   (spawn, poursuite, attaque à windup, stagger,
+│                      #   anim de mort, hitbox capsule pour le raycast)
 ├── audio/
 │   └── AudioEngine.ts # détonation en couches + réverb à convolution (IR générée)
 │                      #   + reloadSequence synchronisé avec la timeline
@@ -196,6 +199,8 @@ node .cache/verify_collisions.cjs # collisions (mur, caisse, saut, chute,
                                #   et debugTeleport() — 24 assertions
 node .cache/verify_health.cjs  # santé joueur (dégâts, HUD, mort, rejouer)
                                #   + assertions anti-capture de souris
+node .cache/verify_zombies.cjs # zombies : spawn, poursuite, attaque,
+                               #   mort sous les balles, score
 ```
 
 > **Sécurité souris** : sous Puppeteer, `navigator.webdriver` est vrai →
@@ -211,6 +216,9 @@ node .cache/verify_health.cjs  # santé joueur (dégâts, HUD, mort, rejouer)
   [Poly Pizza](https://poly.pizza/m/vx8dQfkzNM) (archive Google Poly)
 - Drone « Drone » : **NateGazzard** — **CC-BY 3.0**, via
   [Poly Pizza](https://poly.pizza/m/DNbUoMtG3H)
+- Zombie « Walker » (riggé, 8 animations : Idle, Walk, Run, Attack, Bite,
+  Hit, Death, Scream) : [Vinish.Dev](https://vinish.dev/free-3d-models/zombies) —
+  **CC BY 4.0** (crédit requis, usage commercial autorisé)
 
 ## Pistes d'évolution
 
