@@ -1,6 +1,7 @@
 import * as THREE from 'three/webgpu';
 import { GameAssets } from '../world/assets';
 import { Player } from '../player/Player';
+import { Level, LevelPoint } from '../world/Level';
 
 export type PickupType = 'ammo' | 'health';
 
@@ -50,12 +51,18 @@ const COLLECT_RADIUS = 1.3;
 export class Pickups {
   readonly group = new THREE.Group();
   private readonly items: Pickup[] = [];
+  private readonly spawnPoints: LevelPoint[];
 
   constructor(
     scene: THREE.Scene,
     assets: GameAssets,
     private readonly callbacks: PickupCallbacks,
+    private readonly level?: Level,
   ) {
+    const customPoints = level?.pickupPoints ?? [];
+    this.spawnPoints = customPoints.length > 0
+      ? customPoints.map((p) => ({ ...p }))
+      : SPAWN_POINTS.map(([x, z]) => ({ x, y: 0, z }));
     const ammoProto = assets.models['ammo_box'];
     const healthProto = assets.models['plastic_crate_01'];
 
@@ -113,21 +120,23 @@ export class Pickups {
   reset(): void {
     const used = new Set<number>();
     for (const p of this.items) {
-      let idx = Math.floor(Math.random() * SPAWN_POINTS.length);
+      let idx = Math.floor(Math.random() * this.spawnPoints.length);
       let guard = 0;
-      while (used.has(idx) && guard++ < 20) idx = Math.floor(Math.random() * SPAWN_POINTS.length);
+      while (used.has(idx) && guard++ < 20) idx = Math.floor(Math.random() * this.spawnPoints.length);
       used.add(idx);
-      this.place(p, SPAWN_POINTS[idx][0], SPAWN_POINTS[idx][1]);
+      const point = this.spawnPoints[idx];
+      this.place(p, point.x, point.z, point.y);
       p.active = true;
       p.group.visible = true;
       p.respawnTimer = 0;
     }
   }
 
-  private place(p: Pickup, x: number, z: number): void {
-    p.home.set(x, 0, z);
-    p.group.position.set(x, 0, z);
-    p.baseY = 0;
+  private place(p: Pickup, x: number, z: number, y = 0): void {
+    const groundY = this.level?.getGroundHeight(x, z) ?? y;
+    p.home.set(x, groundY, z);
+    p.group.position.set(x, groundY, z);
+    p.baseY = groundY;
   }
 
   update(dt: number, time: number, player: Player): void {
@@ -136,8 +145,8 @@ export class Pickups {
         p.respawnTimer -= dt;
         if (p.respawnTimer <= 0) {
           // Respawn sur un point libre tiroir au hasard
-          const pt = SPAWN_POINTS[Math.floor(Math.random() * SPAWN_POINTS.length)];
-          this.place(p, pt[0], pt[1]);
+          const pt = this.spawnPoints[Math.floor(Math.random() * this.spawnPoints.length)];
+          this.place(p, pt.x, pt.z, pt.y);
           p.active = true;
           p.group.visible = true;
         }
@@ -153,7 +162,8 @@ export class Pickups {
       // Ramassage à proximité du joueur
       const dx = player.position.x - p.group.position.x;
       const dz = player.position.z - p.group.position.z;
-      if (dx * dx + dz * dz < COLLECT_RADIUS * COLLECT_RADIUS && player.alive) {
+      const dy = player.position.y - p.group.position.y;
+      if (dx * dx + dz * dz < COLLECT_RADIUS * COLLECT_RADIUS && Math.abs(dy) <= 1.8 && player.alive) {
         p.active = false;
         p.group.visible = false;
         p.respawnTimer = RESPAWN_DELAY;
@@ -170,6 +180,9 @@ export class Pickups {
         type: p.type,
         active: p.active,
         x: +p.group.position.x.toFixed(2),
+        y: +p.group.position.y.toFixed(2),
+        baseY: +p.baseY.toFixed(2),
+        groundY: +(this.level?.getGroundHeight(p.group.position.x, p.group.position.z) ?? p.baseY).toFixed(2),
         z: +p.group.position.z.toFixed(2),
       })),
     };

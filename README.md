@@ -3,7 +3,7 @@
 Démo de FPS survival zombie jouable dans le navigateur : **WebGPURenderer**
 (fallback WebGL2 automatique), post-processing **TSL** avec **GTAO temporel**
 débruité par **TRAA**, matériaux PBR **scannés**, **modèles glTF/GLB**
-(Poly Haven + Poly Pizza + Vinish.Dev, CC0/CC-BY), éclairage **HDRI réel**,
+(Poly Haven + Poly Pizza + Vinish.Dev + Rikindle3D, CC0/CC-BY), éclairage **HDRI réel**,
 **système d'arme data-driven avec reload animé** (chargeur, culasse,
 poignée de culasse), **zombies animés en vagues** (IA poursuite/attaque,
 hitbox à zones) et **audio procédural réaliste** (détonation en
@@ -18,7 +18,7 @@ npm run build    # typecheck strict + build de production dans dist/
 npm run preview  # servir le build de production
 ```
 
-Les assets (~22 Mo) sont versionnés dans `public/assets/` — aucun
+Les assets (~37 Mo) sont versionnés dans `public/assets/` — aucun
 téléchargement requis au build.
 
 ## Contrôles
@@ -39,6 +39,52 @@ But : **survivre aux vagues de zombies** le plus longtemps possible
 100 pts par kill + bonus de vague ; caisses de munitions +60 reserve et
 medkits +40 PV à ramasser dans l'arène ; headshots ×2,5). La partie ne
 se termine que par la mort du joueur.
+
+## Maps et prototype Romaniargues
+
+Le sélecteur du menu propose deux maps ; le choix recharge la page pour ne pas
+détruire le renderer :
+
+- `/` : **Arène** historique de 80 × 80 m, toujours chargée par défaut et sans
+  téléchargement du JSON géographique.
+- `/?map=romaniargues` : **Romaniargues** (Allanche, Cantal), prototype de
+  **800 × 800 m** avec 47 bâtiments OSM, routes, cours d’eau, arbres, relief IGN,
+  18 spawns et 10 points de pickups.
+
+`src/world/RomaniarguesLevel.ts` consomme `public/assets/maps/romaniargues.json`.
+Le niveau expose au joueur et aux zombies la hauteur du sol, le départ, les
+spawns et les limites ; `Level` conserve les valeurs historiques de l’arène.
+Le MNT est échantillonné sur les **mêmes triangles que le mesh**, avec intégration
+physique bornée à 50 ms et garde-fous de pente. Les sources et licences détaillées
+sont dans [`public/assets/maps/ATTRIBUTION.md`](public/assets/maps/ATTRIBUTION.md).
+
+**Limites du prototype** : graybox, bâtiments pleins sans intérieurs, hauteurs
+non taguées estimées, colliders AABB, relations multipolygon OSM non importées,
+IA directe sans pathfinding/LOS complet et végétation simplifiée. L’ambiance
+nocturne et le photoréalisme de la Phase 6 restent à faire.
+
+## Zombie principal : Male City Zombie
+
+`Game.ts` utilise **`ZOMBIES.infected`** et le modèle `zombie_infected`
+(**Rikindle3D — CC0**). L’ancien `ZOMBIES.walker` et son GLB Vinish sont
+conservés pour comparaison ou retour arrière.
+
+- **24 046 triangles**, hauteur normalisée à **1,80 m** par `ZombieManager`.
+- **6 textures 1K embarquées** : BaseColor, Normal et ORM pour le corps et
+  les vêtements ; matériau neutre pour les petits éléments du visage.
+- **11 clips** : `Idle`, `Idle2`, `Walk`, `WalkSlow`, `Run`, `Attack`,
+  `Attack2`, `Attack3`, `Hit`, `Death`, `Scream`.
+- Mapping actif : marche `Walk`, course `Run`, attaque `Attack`, morsure
+  `Attack3`, impact `Hit`, mort `Death`, spawn `Scream`. Les autres clips
+  restent disponibles pour varier les comportements.
+
+Conversion FBX → GLB documentée pour la maintenance : les tracks des clips
+`mixamorig…` sont renommés vers les os `CityDeadOutfit…` du mesh,
+`trimAnimationClips=true` évite les durées faussées, et les textures utilisent
+**`flipY=false`**. Le GLB conserve l’échelle FBX brute pour que la
+normalisation du manager reste correcte. Les clips sont in-place
+(`root.position` statique) ; les vitesses `walkClipSpeed`/`runClipSpeed`
+restent à affiner visuellement par modèle.
 
 ## Système d'arme data-driven
 
@@ -88,7 +134,9 @@ src/
 ├── world/
 │   ├── assets.ts      # chargement textures PBR + HDRI + modèles, préparation
 │   │                  #   matériaux (ombres, anisotropie, PBR arme/drone)
-│   ├── Level.ts       # arène : boxes texturées + modèles scannés clonés
+│   ├── Level.ts       # arène + interface commune (sol, départ, spawns, bounds)
+│   ├── RomaniarguesLevel.ts # map OSM/IGN 800 m : MNT triangulé, bâti, routes,
+│   │                  #   colliders, végétation et raycast de vérification
 │   ├── geometry.ts    # boxUV (densité de texels), ensureUV1 (aoMap),
 │   │                  #   boxProjectUV (UV box-projetés pour GLB sans UV)
 │   └── textures.ts    # sprites procéduraux (étincelles, flash de bouche)
@@ -119,10 +167,13 @@ src/
 public/assets/
 ├── textures/<id>/     # diff.jpg, nor_gl.jpg, arm.jpg
 ├── hdri/              # kloofendal_48d_partly_cloudy_puresky_1k.hdr
+├── maps/              # romaniargues.json + ATTRIBUTION.md (OSM ODbL + IGN)
 └── models/
     ├── <id>/          # props glTF Poly Haven
     ├── weapon_m4/     # M4 Carbine GLB à pièces nommées (AdamKokrito, CC-BY 3.0)
-    └── drone_quad/    # quadcopter GLB (NateGazzard, CC-BY 3.0)
+    ├── drone_quad/    # quadcopter GLB (NateGazzard, CC-BY 3.0)
+    ├── zombie_walker/ # Walker Vinish.Dev, CC BY 4.0
+    └── zombie_infected/ # Male City Zombie Rikindle3D, CC0
 ```
 
 ## Audio procédural réaliste
@@ -214,7 +265,8 @@ public/assets/
   cadavre qui s'enfonce dans le sol en fin de vie (plus de pop) ; coups non
   mortels avec knockback. Les vitesses naturelles des clips
   (`walkClipSpeed`/`runClipSpeed`) sont à ajuster par modèle dans
-  `ZombieConfig` (les clips Vinish sont in-place : pas de root motion).
+  `ZombieConfig` (les clips Vinish et infected sont in-place : root motion
+  statique, à calibrer visuellement).
 
 ## Vérification headless (Puppeteer)
 
@@ -229,10 +281,14 @@ node .cache/verify_health.cjs  # santé joueur (dégâts, HUD, mort, rejouer)
                                #   + assertions anti-capture de souris
 node .cache/verify_zombies.cjs # zombies : spawn, poursuite, attaque,
                                #   mort sous les balles, score
+node .cache/verify_infected.cjs # asset infecté : config, 24 046 tris, PBR,
+                               #   11 clips, spawn -> Run + screenshot
 node .cache/verify_zones.cjs   # hitbox à zones : tête ×2,5 / torse ×1 /
                                #   jambes ×0,75 (dégâts exacts vérifiés)
 node .cache/verify_waves.cjs   # phase 2 survival : vagues qui enchaînent,
                                #   bonus de score, HUD, pickups munitions/soins
+node .cache/verify_romaniargues.cjs # map 800 m : OSM/IGN, raycast du MNT,
+                               #   spawn, relief, limites et préservation arène
 ```
 
 > **Tests et temps de jeu** : le rendu software headless tourne à ~1 fps.
@@ -256,6 +312,14 @@ node .cache/verify_waves.cjs   # phase 2 survival : vagues qui enchaînent,
 - Zombie « Walker » (riggé, 8 animations : Idle, Walk, Run, Attack, Bite,
   Hit, Death, Scream) : [Vinish.Dev](https://vinish.dev/free-3d-models/zombies) —
   **CC BY 4.0** (crédit requis, usage commercial autorisé)
+- Zombie « Male City Zombie » (`zombie_infected`) : **Rikindle3D** — **CC0**,
+  via [OpenGameArt](https://opengameart.org/content/male-city-zombie-ready-for-use-in-game-engines).
+  Licence confirmée pour le mesh, les textures et les animations ; GLB réexporté
+  avec Three.js (textures embarquées et tracks adaptés au squelette).
+- Map Romaniargues : **© OpenStreetMap contributors**, **ODbL 1.0**, via
+  [Geofabrik](https://download.geofabrik.de/europe/france/auvergne.html)
+- Relief Romaniargues : **IGN — RGE ALTI®**, via la Géoplateforme,
+  **Licence Ouverte 2.0**
 
 ## Pistes d'évolution
 

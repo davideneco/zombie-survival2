@@ -1,8 +1,26 @@
 import './style.css';
 import { Game } from './core/Game';
+import type { MapId } from './core/Game';
 import { loadAssets } from './world/assets';
 
+function selectedMap(): MapId {
+  return new URLSearchParams(window.location.search).get('map') === 'romaniargues'
+    ? 'romaniargues'
+    : 'arena';
+}
+
+function syncMapSelector(mapId: MapId): void {
+  document.querySelectorAll<HTMLAnchorElement>('[data-map]').forEach((link) => {
+    const selected = link.dataset.map === mapId;
+    link.classList.toggle('selected', selected);
+    if (selected) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
+  });
+}
+
 async function boot(): Promise<void> {
+  const mapId = selectedMap();
+  syncMapSelector(mapId);
   const canvas = document.getElementById('game-canvas') as HTMLCanvasElement | null;
   if (!canvas) throw new Error('Canvas #game-canvas introuvable');
 
@@ -17,7 +35,7 @@ async function boot(): Promise<void> {
       }
     });
 
-    await Game.create(canvas, assets).then((game) => {
+    await Game.create(canvas, assets, { mapId }).then((game) => {
       // Handle de debug pour les tests headless / la console
       (window as unknown as Record<string, unknown>).__game = game;
     });

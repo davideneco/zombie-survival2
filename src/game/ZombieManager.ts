@@ -10,6 +10,8 @@ type ZombieState = 'spawning' | 'chase' | 'attack' | 'stagger' | 'dead';
 
 interface Zombie {
   root: THREE.Group;
+  /** Altitude du sol sous le zombie, mise à jour avec le MNT de la map. */
+  groundY: number;
   /** Modèle enfant (pour le penchement procedural en course). */
   model: THREE.Object3D | null;
   mixer: THREE.AnimationMixer;
@@ -53,8 +55,9 @@ const TMP_DIR = new THREE.Vector3();
  * attaque au contact avec windup, stagger aux impacts, animation de mort
  * puis suppression du cadavre. Data-driven via ZombieConfig.
  *
- * Le raycast des tirs ne teste PAS le skinned mesh (85k triangles) mais
- * une hitbox capsule invisible par zombie — performant et robuste.
+ * Le raycast des tirs ne teste PAS le skinned mesh (24k triangles pour
+ * infected, ~83k pour Walker) mais une hitbox capsule invisible par zombie
+ * — performant et robuste.
  * Phase 1 : poursuite directe + évitement par push-out AABB. Le
  * pathfinding (navmesh) arrive en phase 3.
  */
@@ -106,8 +109,9 @@ export class ZombieManager {
    *  `countInWave` : compte dans le total de la vague courante. */
   spawnAt(x: number, z: number, countInWave = false): number {
     const root = new THREE.Group();
+    const groundY = this.level.getGroundHeight(x, z);
     // Spawn : le zombie démarre SOUS le sol et en sort (animation de spawn)
-    root.position.set(x, -this.config.height, z);
+    root.position.set(x, groundY - this.config.height, z);
 
     let modelRef: THREE.Object3D | null = null;
     if (this.proto) {
@@ -162,6 +166,7 @@ export class ZombieManager {
 
     const zombie: Zombie = {
       root,
+      groundY,
       model: modelRef,
       mixer,
       actions,
@@ -190,7 +195,7 @@ export class ZombieManager {
     if (spawnAction) {
       spawnAction.timeScale = spawnAction.getClip().duration / this.config.spawnDuration;
     }
-    this.effects.dirtBurst(new THREE.Vector3(x, 0.1, z));
+    this.effects.dirtBurst(new THREE.Vector3(x, groundY + 0.1, z));
     return index;
   }
 
@@ -303,7 +308,13 @@ export class ZombieManager {
         z.root.position.z += z.deathDir.y * slide * dt;
         // Ensevelissement progressif en fin de vie : le cadavre s'enfonce
         // dans le sol au lieu de disparaître d'un coup (pop).
-        if (z.deathTimer < 1.5) z.root.position.y -= dt * 0.6;
+        if (this.level.hasTerrain) {
+          z.groundY = this.level.getGroundHeight(z.root.position.x, z.root.position.z);
+          const burial = z.deathTimer < 1.5 ? (1.5 - z.deathTimer) * 0.6 : 0;
+          z.root.position.y = z.groundY - burial;
+        } else if (z.deathTimer < 1.5) {
+          z.root.position.y -= dt * 0.6;
+        }
         z.deathTimer -= dt;
         if (z.deathTimer <= 0) {
           this.group.remove(z.root);
@@ -320,18 +331,19 @@ export class ZombieManager {
       if (z.model) z.model.rotation.x = 0;
 
       if (z.state === 'spawning') {
-        // Sortie de terre : le root monte de -height à 0 en ease-out.
+        // Sortie de terre : le root monte de -height au sol en ease-out.
         // Avance même en debugFreeze (sinon les tests visent des zombies
         // souterrains) — seul le déplacement/attaque est gelé.
         z.spawnTimer -= dt;
         const t = 1 - Math.max(z.spawnTimer, 0) / z.config.spawnDuration;
         const ease = 1 - Math.pow(1 - t, 3);
-        z.root.position.y = -z.config.height * (1 - ease);
+        z.groundY = this.level.getGroundHeight(z.root.position.x, z.root.position.z);
+        z.root.position.y = z.groundY - z.config.height * (1 - ease);
         if (z.spawnTimer <= 0) {
-          z.root.position.y = 0;
+          z.root.position.y = z.groundY;
           z.state = 'chase';
           this.playLocomotion(z);
-          this.effects.dirtBurst(z.root.position.clone().setY(0.1));
+          this.effects.dirtBurst(z.root.position.clone().setY(z.groundY + 0.1));
         }
         continue;
       }
@@ -339,8 +351,12 @@ export class ZombieManager {
       if (this.debugFreeze) continue;
 
       const p = z.root.position;
+      // Suit le relief pendant la poursuite, l’attaque et le stagger.
+      z.groundY = this.level.getGroundHeight(p.x, p.z);
+      p.y = z.groundY;
       TMP_DIR.set(player.position.x - p.x, 0, player.position.z - p.z);
       const dist = TMP_DIR.length();
+      const verticalDist = Math.abs(player.position.y - p.y);
 
       if (z.state === 'stagger') {
         // Recul d'impact (knockback décroissant)
@@ -352,6 +368,7 @@ export class ZombieManager {
           z.state = 'chase';
           this.playLocomotion(z);
         }
+        this.syncGround(z);
         continue;
       }
 
@@ -362,13 +379,13 @@ export class ZombieManager {
         z.attackTimer -= dt;
         if (z.windupTimer <= 0) {
           // Impact : le joueur est-il toujours à portée ?
-          if (dist <= z.config.attackRange * 1.25 && player.alive) {
+          if (dist <= z.config.attackRange * 1.25 && verticalDist <= 1.5 && player.alive) {
             this.callbacks.onPlayerDamage(z.config.damage);
           }
           z.windupTimer = Infinity; // un seul impact par attaque
         }
         if (z.attackTimer <= 0) {
-          z.state = dist <= z.config.attackRange ? 'attack' : 'chase';
+          z.state = dist <= z.config.attackRange && verticalDist <= 1.5 ? 'attack' : 'chase';
           if (z.state === 'chase') this.playLocomotion(z);
           else {
             // Remet une attaque si le joueur reste au contact
@@ -377,12 +394,13 @@ export class ZombieManager {
             this.playAttack(z);
           }
         }
+        this.syncGround(z);
         continue;
       }
 
       // --- chase ---
       z.attackTimer = Math.max(z.attackTimer - dt, 0);
-      if (dist <= z.config.attackRange && z.attackTimer <= 0 && player.alive) {
+      if (dist <= z.config.attackRange && verticalDist <= 1.5 && z.attackTimer <= 0 && player.alive) {
         z.state = 'attack';
         z.attackTimer = z.config.attackCooldown;
         z.windupTimer = z.config.attackWindup;
@@ -399,6 +417,7 @@ export class ZombieManager {
         if (z.model) z.model.rotation.x = Math.min(z.speed * 0.04, 0.15);
       }
       this.resolveCollisions(z);
+      this.syncGround(z);
     }
 
     // Séparation zombie/zombie (évite l'empilement)
@@ -422,6 +441,16 @@ export class ZombieManager {
         }
       }
     }
+    // La séparation a encore déplacé les racines : rééchantillonner le MNT.
+    for (const z of this.zombies) {
+      if (z.state !== 'dead' && z.state !== 'spawning') this.syncGround(z);
+    }
+  }
+
+  /** Replace un zombie vivant sur le triangle de terrain sous sa position. */
+  private syncGround(z: Zombie): void {
+    z.groundY = this.level.getGroundHeight(z.root.position.x, z.root.position.z);
+    z.root.position.y = z.groundY;
   }
 
   /** Attaque aléatoirement avec le clip Attack ou Bite (variété). */
@@ -468,6 +497,34 @@ export class ZombieManager {
 
   /** Spawn aléatoire sur un anneau autour du joueur, à distance minimale. */
   private spawnAwayFrom(player: Player, minDist: number, countInWave = false): void {
+    // Les maps avec des points dédiés utilisent d’abord un anneau local :
+    // les zombies restent jouables même sur une map de 800 m.
+    if (this.level.spawnPoints.length > 0) {
+      for (let attempt = 0; attempt < 24; attempt++) {
+        const angle = Math.random() * Math.PI * 2;
+        const radius = minDist + Math.random() * 35;
+        const x = player.position.x + Math.cos(angle) * radius;
+        const z = player.position.z + Math.sin(angle) * radius;
+        if (this.level.isSpawnable(x, z)) {
+          this.spawnAt(x, z, countInWave);
+          return;
+        }
+      }
+      // Secours : uniquement des points préparés, valides et assez lointains.
+      const pool = this.level.spawnPoints.filter((p) =>
+        Math.hypot(p.x - player.position.x, p.z - player.position.z) >= minDist &&
+        this.level.isSpawnable(p.x, p.z),
+      );
+      // S'il n'y a aucun point valide, on réessaiera au prochain intervalle
+      // plutôt que de faire apparaître un zombie dans un mur ou une pente.
+      if (pool.length === 0) return;
+      const point = pool[Math.floor(Math.random() * pool.length)];
+      this.spawnAt(point.x, point.z, countInWave);
+      return;
+    }
+
+    // Comportement historique de l’arène, conservé à l’identique pour les
+    // tests de collisions et de vagues.
     for (let attempt = 0; attempt < 12; attempt++) {
       const angle = Math.random() * Math.PI * 2;
       const radius = minDist + Math.random() * 6;
@@ -511,7 +568,7 @@ export class ZombieManager {
     if (z.hp <= 0) {
       z.state = 'dead';
       z.deathElapsed = 0;
-      z.root.position.y = 0; // mort pendant le spawn : on snap au sol
+      z.root.position.y = z.groundY; // mort pendant le spawn : on snap au sol
       // Direction de chute = direction du tir (le zombie tombe en s'éloignant
       // du tireur) ; repli sur +Z si la direction est nulle (debug).
       z.deathDir.set(dirX, dirZ);
@@ -565,7 +622,9 @@ export class ZombieManager {
         state: z.state,
         hp: +z.hp.toFixed(1),
         x: +z.root.position.x.toFixed(2),
+        y: +z.root.position.y.toFixed(2),
         z: +z.root.position.z.toFixed(2),
+        groundY: +z.groundY.toFixed(2),
         dist: player
           ? +Math.hypot(
               z.root.position.x - player.position.x,

@@ -50,11 +50,13 @@ const MODEL_IDS = [
 ];
 
 /** Modèles GLB : arme et drone (Poly Pizza / archive Google Poly),
- *  zombie (Vinish.Dev, CC BY 4.0 — crédit dans le README). */
+ *  zombie Walker (Vinish.Dev, CC BY 4.0) et infected (Rikindle3D, CC0).
+ *  Crédits détaillés dans le README. */
 const GLB_MODELS: Record<string, string> = {
   weapon_m4: '/assets/models/weapon_m4/weapon_m4.glb',
   drone_quad: '/assets/models/drone_quad/drone_quad.glb',
   zombie_walker: '/assets/models/zombie_walker/zombie_walker.glb',
+  zombie_infected: '/assets/models/zombie_infected/zombie_infected.glb',
 };
 
 const HDRI_URL = '/assets/hdri/kloofendal_48d_partly_cloudy_puresky_1k.hdr';

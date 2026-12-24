@@ -2,6 +2,7 @@ import * as THREE from 'three/webgpu';
 import { Effects } from '../weapon/Effects';
 import { AudioEngine } from '../audio/AudioEngine';
 import { GameAssets } from '../world/assets';
+import { Level } from '../world/Level';
 
 export interface Drone {
   group: THREE.Group;
@@ -38,6 +39,7 @@ export class Targets {
     private readonly audio: AudioEngine,
     private readonly onScore: (points: number) => void,
     assets: GameAssets,
+    private readonly level?: Level,
   ) {
     const proto = assets.models['drone_quad'];
     const eyeGeo = new THREE.SphereGeometry(0.035, 12, 10);
@@ -136,17 +138,31 @@ export class Targets {
   private placeDrone(drone: Drone, initial = false): void {
     const angle = Math.random() * Math.PI * 2;
     const radius = initial ? 6 + Math.random() * 8 : 5 + Math.random() * 9;
-    drone.base.set(Math.cos(angle) * radius, 0, Math.sin(angle) * radius - 2);
-    drone.base.x = THREE.MathUtils.clamp(drone.base.x, -15, 15);
-    drone.base.z = THREE.MathUtils.clamp(drone.base.z, -15, 15);
+    if (this.level && this.level.mapId !== 'arena') {
+      const center = this.level.targetCenter;
+      const maxRadius = this.level.targetRadius;
+      const x = center.x + Math.cos(angle) * Math.min(radius, maxRadius);
+      const z = center.z + Math.sin(angle) * Math.min(radius, maxRadius);
+      drone.base.set(x, this.level.getGroundHeight(x, z), z);
+    } else {
+      // Trajectoire historique de l’arène, conservée à l’identique.
+      drone.base.set(Math.cos(angle) * radius, 0, Math.sin(angle) * radius - 2);
+      drone.base.x = THREE.MathUtils.clamp(drone.base.x, -15, 15);
+      drone.base.z = THREE.MathUtils.clamp(drone.base.z, -15, 15);
+    }
     drone.phase = Math.random() * Math.PI * 2;
 
     // Position initiale immédiate (évite un saut de rotation au 1er frame)
     const a = drone.phase;
+    const initialX = drone.base.x + Math.cos(a) * drone.orbitRadius;
+    const initialZ = drone.base.z + Math.sin(a) * drone.orbitRadius;
+    const initialGroundY = this.level && this.level.mapId !== 'arena'
+      ? this.level.getGroundHeight(initialX, initialZ)
+      : drone.base.y;
     drone.group.position.set(
-      drone.base.x + Math.cos(a) * drone.orbitRadius,
-      drone.hoverHeight,
-      drone.base.z + Math.sin(a) * drone.orbitRadius,
+      initialX,
+      initialGroundY + drone.hoverHeight,
+      initialZ,
     );
     drone.prevPos.copy(drone.group.position);
   }
@@ -179,8 +195,11 @@ export class Targets {
 
       const a = time * d.orbitSpeed + d.phase;
       const nx = d.base.x + Math.cos(a) * d.orbitRadius;
-      const ny = d.hoverHeight + Math.sin(time * 1.7 + d.phase) * 0.25;
       const nz = d.base.z + Math.sin(a) * d.orbitRadius;
+      const groundY = this.level && this.level.mapId !== 'arena'
+        ? this.level.getGroundHeight(nx, nz)
+        : d.base.y;
+      const ny = groundY + d.hoverHeight + Math.sin(time * 1.7 + d.phase) * 0.25;
 
       // Orientation dans la direction de déplacement (plan horizontal)
       const dx = nx - d.prevPos.x;

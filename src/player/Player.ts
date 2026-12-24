@@ -15,6 +15,8 @@ const SKIN = 0.02;
 const MAX_SUBSTEP = 0.2;
 /** Vide maximal sous les pieds pour rester "collé" au sol (descente de marches). */
 const GROUND_SNAP = 0.08;
+/** Hauteur maximale franchie par substep sur un MNT (anti-téléportation). */
+const MAX_TERRAIN_STEP = 0.35;
 
 /**
  * Contrôleur FPS : pointer lock, déplacement WASD/ZQSD (via e.code,
@@ -35,6 +37,11 @@ export class Player {
 
   get alive(): boolean {
     return this.health > 0;
+  }
+
+  /** Hauteur d’appui sous l’emprise, exposée pour les tests terrain. */
+  get supportHeight(): number {
+    return this.terrainHeight(this.position.x, this.position.z);
   }
 
   /** Inflige des dégâts. Retourne true si ce coup tue le joueur. */
@@ -66,12 +73,16 @@ export class Player {
     private readonly level: Level,
   ) {
     this.camera.rotation.order = 'YXZ';
+    const start = level.playerStart;
+    this.position.set(start.x, this.terrainHeight(start.x, start.z), start.z);
+    this.yaw = level.playerYaw;
   }
 
   reset(): void {
-    this.position.set(0, 0, 12);
+    const start = this.level.playerStart;
+    this.position.set(start.x, this.terrainHeight(start.x, start.z), start.z);
     this.velocity.set(0, 0, 0);
-    this.yaw = 0;
+    this.yaw = this.level.playerYaw;
     this.pitch = 0;
     this.onGround = true;
     this.health = this.maxHealth;
@@ -80,6 +91,20 @@ export class Player {
   addRecoil(pitchKick: number, yawKick: number): void {
     this.pitch = THREE.MathUtils.clamp(this.pitch + pitchKick, -1.45, 1.45);
     this.yaw += yawKick;
+  }
+
+  /** Hauteur d’appui sous l’emprise du joueur, pas seulement son centre. */
+  private terrainHeight(x: number, z: number): number {
+    const center = this.level.getGroundHeight(x, z);
+    if (!this.level.hasTerrain) return center;
+    const r = this.radius * 0.65;
+    return Math.max(
+      center,
+      this.level.getGroundHeight(x + r, z),
+      this.level.getGroundHeight(x - r, z),
+      this.level.getGroundHeight(x, z + r),
+      this.level.getGroundHeight(x, z - r),
+    );
   }
 
   update(dt: number): void {
@@ -108,30 +133,58 @@ export class Player {
       this.velocity.y = this.jumpSpeed;
       this.onGround = false;
     }
-    this.velocity.y -= this.gravity * dt;
+    // Intégration bornée à 50 ms de jeu, même quand debugSetTimeScale
+    // accélère les tests : gravité et sondes de sol restent stables.
+    const integrationSteps = Math.max(1, Math.ceil(dt / 0.05));
+    const integrationDt = dt / integrationSteps;
+    for (let step = 0; step < integrationSteps; step++) {
+      this.velocity.y -= this.gravity * integrationDt;
+      const previousPosition = this.position.clone();
+      this.moveAxis('x', this.velocity.x * integrationDt);
+      this.moveAxis('z', this.velocity.z * integrationDt);
+      this.onGround = false;
+      this.moveAxis('y', this.velocity.y * integrationDt);
 
-    // --- Intégration avec collisions, axe par axe ---
-    this.moveAxis('x', this.velocity.x * dt);
-    this.moveAxis('z', this.velocity.z * dt);
-    this.onGround = false;
-    this.moveAxis('y', this.velocity.y * dt);
-
-    // Sonde de sol : maintient un contact stable (évite l'oscillation
-    // gravité/snap qui faisait micro-rebondir le joueur) et permet de
-    // descendre de petites marches sans décoller.
-    if (this.velocity.y <= 0) {
-      const groundY = this.groundHeightBelow();
-      if (groundY !== null && this.position.y - groundY <= GROUND_SNAP) {
-        this.position.y = groundY;
-        this.velocity.y = 0;
-        this.onGround = true;
+      // Sonde de sol : contact stable et descente de petites marches.
+      if (this.velocity.y <= 0) {
+        const groundY = this.groundHeightBelow();
+        if (groundY !== null) {
+          const rise = groundY - this.position.y;
+          const crossedFromAbove = previousPosition.y >= groundY - SKIN &&
+            this.position.y <= groundY + GROUND_SNAP;
+          const canSnap = this.position.y - groundY <= GROUND_SNAP &&
+            (!this.level.hasTerrain || rise <= MAX_TERRAIN_STEP || crossedFromAbove);
+          if (canSnap) {
+            this.position.y = groundY;
+            this.velocity.y = 0;
+            this.onGround = true;
+          }
+        }
       }
-    }
-    // Sol de l'arène (plan à y = 0, sans collider) — filet de sécurité.
-    if (this.position.y <= 0) {
-      this.position.y = 0;
-      this.velocity.y = 0;
-      this.onGround = true;
+      const floorY = this.terrainHeight(this.position.x, this.position.z);
+      if (!this.level.hasTerrain) {
+        // Chemin historique strict de l’arène.
+        if (this.position.y <= floorY) {
+          this.position.y = floorY;
+          this.velocity.y = 0;
+          this.onGround = true;
+        }
+      } else if (this.position.y < floorY) {
+        const penetration = floorY - this.position.y;
+        const crossedFromAbove = previousPosition.y >= floorY - SKIN;
+        if (penetration <= MAX_TERRAIN_STEP || crossedFromAbove) {
+          this.position.y = floorY;
+          this.velocity.y = 0;
+          this.onGround = true;
+        } else {
+          // Pente infranchissable : annuler le déplacement fautif plutôt
+          // que de téléporter le joueur au sommet.
+          this.position.copy(previousPosition);
+          this.velocity.x = 0;
+          this.velocity.z = 0;
+          this.velocity.y = Math.min(this.velocity.y, 0);
+        }
+      }
     }
 
     // --- Caméra avec head bob ---
@@ -174,6 +227,15 @@ export class Player {
   private stepAxis(axis: 'x' | 'y' | 'z', amount: number): void {
     const prev = this.position[axis];
     this.position[axis] += amount;
+
+    if (this.level.hasTerrain && axis !== 'y') {
+      const floorY = this.terrainHeight(this.position.x, this.position.z);
+      if (floorY - this.position.y > MAX_TERRAIN_STEP) {
+        this.position[axis] = prev;
+        this.velocity[axis] = 0;
+        return;
+      }
+    }
 
     for (const c of this.level.colliders) {
       if (!this.overlaps(c)) continue;
@@ -222,12 +284,13 @@ export class Player {
 
   /**
    * Hauteur du sol sous les pieds : dessus le plus haut parmi les colliders
-   * survolés (ou le plan de l'arène à y = 0). Ne retourne que des surfaces
-   * situées sous les pieds (à SKIN près) — jamais un plafond.
+   * survolés et le sol de la map. Ne retourne que des surfaces situées sous
+   * les pieds (à SKIN près) — jamais un plafond.
    */
   private groundHeightBelow(): number | null {
     const p = this.position;
-    let best: number | null = 0; // sol de l'arène, présent partout dans les murs
+    // L’arène renvoie 0 ; Romaniargues renvoie le MNT triangulé sous l’emprise.
+    let best: number | null = this.terrainHeight(p.x, p.z);
     for (const c of this.level.colliders) {
       if (p.x + this.radius <= c.min.x || p.x - this.radius >= c.max.x) continue;
       if (p.z + this.radius <= c.min.z || p.z - this.radius >= c.max.z) continue;

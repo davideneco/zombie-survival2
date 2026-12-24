@@ -8,6 +8,19 @@ interface AddBoxOptions {
   shadow?: boolean;
 }
 
+export interface LevelPoint {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface LevelBounds {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
 /**
  * Niveau jouable : arène industrielle. L'architecture (murs, sol,
  * plateforme, piliers) utilise des boxes avec matériaux PBR scannés ;
@@ -27,17 +40,74 @@ export class Level {
   private readonly floorMat: THREE.MeshStandardMaterial;
   private readonly wallMat: THREE.MeshStandardMaterial;
 
+  /** Identifiant stable utilisé par le sélecteur de map et les tests. */
+  get mapId(): string {
+    return 'arena';
+  }
+
+  get displayName(): string {
+    return 'Arène';
+  }
+
+  /** Les valeurs par défaut décrivent l’arène historique, à y = 0. */
+  get playerStart(): LevelPoint {
+    return { x: 0, y: 0, z: 12 };
+  }
+
+  get playerYaw(): number {
+    return 0;
+  }
+
+  get spawnPoints(): readonly LevelPoint[] {
+    return [];
+  }
+
+  get pickupPoints(): readonly LevelPoint[] {
+    return [];
+  }
+
+  get targetCenter(): LevelPoint {
+    return { x: 0, y: 0, z: -2 };
+  }
+
+  get targetRadius(): number {
+    return 15;
+  }
+
+  /** Null conserve l’ancien spawn aléatoire borné à [-17, 17]. */
+  get bounds(): LevelBounds | null {
+    return null;
+  }
+
+  getGroundHeight(_x: number, _z: number): number {
+    return 0;
+  }
+
+  /** Active les garde-fous de pente uniquement pour les maps avec MNT. */
+  get hasTerrain(): boolean {
+    return false;
+  }
+
+  /** Indique si un zombie peut apparaître à cette position. */
+  isSpawnable(_x: number, _z: number): boolean {
+    return true;
+  }
+
   constructor(
     scene: THREE.Scene,
     private readonly assets: GameAssets,
+    buildArena = true,
   ) {
     this.floorMat = pbrMaterial(assets.floor, { normalScale: 1.0, aoIntensity: 0.9 });
     this.wallMat = pbrMaterial(assets.wall, { normalScale: 1.0, aoIntensity: 0.8 });
 
-    this.buildGround();
-    this.buildWalls();
-    this.buildProps();
-    this.buildLights(scene);
+    // Une map dérivée peut réutiliser l’interface sans construire l’arène.
+    if (buildArena) {
+      this.buildGround();
+      this.buildWalls();
+      this.buildProps();
+      this.buildLights(scene);
+    }
     scene.add(this.group);
   }
 

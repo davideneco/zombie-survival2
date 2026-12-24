@@ -16,10 +16,12 @@ Dossier : `D:\AI\Jeux FPS realiste`. **Répondre à l'utilisateur en français.*
 - TypeScript strict + Three.js r188 (`three/webgpu`, WebGPURenderer, fallback
   WebGL2 automatique) + Vite.
 - Post-processing TSL : GTAO + TRAA (+ bloom, vignette).
-- Assets : **uniquement CC0/CC-BY** (Poly Haven, Poly Pizza, Vinish.Dev).
-  **Ne jamais ripper des assets de jeux commerciaux** (ex. World of Guns :
-  refus acté) — proposer des alternatives licenciées (Sketchfab CC-BY,
-  packs royalty-free).
+- Assets visuels : **uniquement CC0/CC-BY** (Poly Haven, Poly Pizza,
+  Vinish.Dev, Rikindle3D). **Ne jamais ripper des assets de jeux commerciaux**
+  (ex. World of Guns : refus acté) — proposer des alternatives licenciées
+  (Sketchfab CC-BY, packs royalty-free).
+- Données géographiques : **OpenStreetMap ODbL** et **IGN Licence Ouverte
+  2.0**, avec crédits dans `README.md` et `public/assets/maps/ATTRIBUTION.md`.
 - Audio : **en pause** selon l'utilisateur — ne pas y toucher sans demande
   explicite.
 
@@ -43,20 +45,32 @@ Dossier : `D:\AI\Jeux FPS realiste`. **Répondre à l'utilisateur en français.*
 - `src/game/ZombieConfig.ts` : `ZOMBIES` + `waveParams()` — nouveau zombie =
   1 entrée + 1 GLB (clips, `hitZones` tête ×2,5 / torse ×1 / jambes ×0,75,
   `walkClipSpeed`/`runClipSpeed` pour l'anti foot-sliding, `spawnDuration`).
+  Zombie principal : **`ZOMBIES.infected`** / `zombie_infected` (Rikindle3D
+  CC0, 24 046 tris, 11 clips) dans `Game.ts` ; `ZOMBIES.walker` est conservé
+  pour comparaison/revert. Morsure = `Attack3`, spawn = `Scream`.
 - `src/game/ZombieManager.ts` : spawn en **sortie de terre** (clip Scream +
   gerbe de poussière), IA poursuite, attaque à windup (Attack/Bite alternés),
   stagger + knockback, mort directionnelle + glissement + ensevelissement,
   vagues pilotées, hitbox à zones (raycast sur capsules invisibles, pas le
-  skinned mesh 85k tris).
+  skinned mesh : 24k tris pour infected, ~83k pour Walker).
 - `src/game/Pickups.ts` : caisses de munitions (+60 reserve) et medkits
   (+40 PV) à ramasser, respawn différé.
+- `src/world/Level.ts` : arène historique + interface commune de map (sol,
+  départ, spawns, pickups, limites) ; les défauts préservent l’arène et ses tests.
+- `src/world/RomaniarguesLevel.ts` + `public/assets/maps/romaniargues.json` :
+  prototype 800 × 800 m data-driven (47 bâtiments OSM, routes, MNT IGN 25 × 25,
+  végétation, colliders). Nouvelle map = JSON + classe de niveau + entrée dans
+  le sélecteur ; `getGroundHeight()` doit rester identique aux triangles rendus.
 - `src/player/Player.ts` : collisions AABB robustes (skin 2 cm, prev-checks,
-  substeps 20 cm, sonde de sol) — ne pas réintroduire `intersectsBox` nu.
+  substeps 20 cm, intégration/sol bornés à 50 ms, empreinte et garde-fous de
+  pente sur MNT) — ne pas réintroduire `intersectsBox` nu.
 - `src/core/Game.ts` : états menu/playing/paused/dead, boucle de vagues
   (intermission 5 s, bonus ×50), timer 60 s supprimé (mort = seule fin),
-  `window.__game` pour les tests.
-- `src/world/assets.ts` : chargement assets + override des textures zombie
-  améliorées (`applyZombieTextureOverrides`).
+  `window.__game` pour les tests. `/` charge l’arène ; `/?map=romaniargues`
+  charge le prototype géographique sans télécharger son JSON en mode arène.
+- `src/world/assets.ts` : chargement assets ; PBR 1K embarqué pour
+  `zombie_infected` (`flipY=false`) + override des textures Walker améliorées
+  (`applyZombieTextureOverrides`).
 
 ## État d'avancement (voir `git log` pour le détail)
 
@@ -67,14 +81,20 @@ Dossier : `D:\AI\Jeux FPS realiste`. **Répondre à l'utilisateur en français.*
 - ✅ Hitbox à zones (tête ×2,5, marqueur doré), textures zombie upscale 2× +
   unsharp mask, animations (anti foot-sliding, spawn sortie de terre,
   désync, lean, mort avec impact).
+- ✅ Zombie principal **Male City Zombie** (Rikindle3D CC0) intégré à la place
+  du Walker, ancien asset conservé. GLB validé dans le jeu : 24 046 tris,
+  11 clips, PBR 1K, spawn/poursuite/attaque/mort, hitbox et vagues.
+  Tests `verify_infected`, `verify_zombies`, `verify_zones`, `verify_waves` PASS.
 - ⬜ Phase 3 : IA & navigation (pathfinding grille A*/navmesh, audio
   positionnel) — **prochaine étape**.
-- ⬜ Phase 4 : horde & perf (LOD indispensable : 85k tris/zombie ;
-  pistes InstancedMesh2/threeSBML).
+- ⬜ Phase 4 : horde & perf (LOD selon le modèle : 24k tris pour infected,
+  ~83k pour Walker ; pistes InstancedMesh2/threeSBML).
 - ⬜ Phase 5 : arsenal (2ᵉ arme, switch, mêlée).
-- ⬜ Phase 6 : map **ferme isolée** (layout OpenStreetMap ODbL + props CC0
-  Poly Haven + HDRI campagne ; intérieur/extérieur → le pathfinding devra
-  gérer portes/seuils ; spawns par les fenêtres ; ambiance nocturne).
+- 🟡 Phase 6 : **prototype Romaniargues 800 × 800 m jouable et sélectionnable**
+  (47 bâtiments OSM ODbL, MNT IGN, routes, spawns, pickups, collisions terrain) ;
+  l’arène historique reste la map par défaut. Restent à faire : intérieurs et
+  hauteurs réelles, relations multipolygon, pathfinding portes/seuils, spawns
+  par les fenêtres, props/HDRI campagne, ambiance nocturne et photoréalisme.
 - ⬜ Phase 7 : ambiance/polish. ⬜ Phase 8 : co-op, méta.
 
 ## Conventions
@@ -85,5 +105,8 @@ Dossier : `D:\AI\Jeux FPS realiste`. **Répondre à l'utilisateur en français.*
   **le mettre à jour à chaque changement notable** (crédits CC-BY obligatoires).
 - Ne pas casser les tests existants (`.cache/verify_*.cjs`) ; ajouter des
   assertions pour chaque nouveau comportement.
-- Le serveur de dev peut être relancé détaché sous Windows via PowerShell
-  `Start-Process npm.cmd` (survit aux redémarrages de l'app).
+- **Ne pas lancer/relancer automatiquement le serveur dev/preview en fin de
+  tâche** (consigne utilisateur). Pour les tests navigateur, utiliser un serveur
+  déjà actif ou demander avant d'en démarrer **une seule instance pour toute la
+  campagne**, puis l'arrêter. Relance manuelle Windows possible sur demande via
+  PowerShell `Start-Process npm.cmd`.

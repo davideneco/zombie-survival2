@@ -68,7 +68,9 @@ export interface ZombieConfig {
   hitZones: Record<HitZoneName, HitZone>;
 }
 
-export const ZOMBIES: Record<string, ZombieConfig> = {  // Vinish.Dev « Zombie Walker » — CC BY 4.0 (crédit README).
+export const ZOMBIES: Record<string, ZombieConfig> = {
+  // Walker Vinish.Dev CC BY 4.0 (conservé) et infected Rikindle3D CC0
+  // (zombie principal dans Game.ts) — crédits détaillés dans README.md.
   // Clips du GLB : Idle, Walk, Run, Attack, Bite, Hit, Death, Scream.
   walker: {
     id: 'walker',
@@ -98,6 +100,42 @@ export const ZOMBIES: Record<string, ZombieConfig> = {  // Vinish.Dev « Zombie 
     runClipSpeed: 2.6,
     // Zones calculées en fractions de la hauteur (1,8 m) : couverture
     // continue de 0,20 m à 1,82 m sans trou entre les zones.
+    hitZones: {
+      head: { shape: 'sphere', y: 0.93, radius: 0.08, multiplier: 2.5 },
+      torso: { shape: 'capsule', y: 0.66, radius: 0.11, length: 0.28, multiplier: 1.0 },
+      legs: { shape: 'capsule', y: 0.3, radius: 0.09, length: 0.36, multiplier: 0.75 },
+    },
+  },
+  // « Male City Zombie » — Rikindle3D, CC0 (crédit README).
+  // Gameplay repris du Walker pour isoler le changement de modèle.
+  // Clips exportés : Idle, Idle2, Walk, WalkSlow, Run, Attack, Attack2,
+  // Attack3, Hit, Death, Scream. Attack3 sert de morsure.
+  infected: {
+    id: 'infected',
+    modelKey: 'zombie_infected',
+    clips: {
+      idle: 'Idle',
+      walk: 'Walk',
+      run: 'Run',
+      attack: 'Attack',
+      bite: 'Attack3',
+      hit: 'Hit',
+      death: 'Death',
+      spawn: 'Scream',
+    },
+    spawnDuration: 1.8,
+    health: 100,
+    speed: 2.0,
+    damage: 12,
+    attackRange: 1.7,
+    attackCooldown: 1.5,
+    attackWindup: 0.45,
+    score: 100,
+    radius: 0.35,
+    height: 1.8,
+    modelYawOffset: 0,
+    walkClipSpeed: 1.1,
+    runClipSpeed: 2.6,
     hitZones: {
       head: { shape: 'sphere', y: 0.93, radius: 0.08, multiplier: 2.5 },
       torso: { shape: 'capsule', y: 0.66, radius: 0.11, length: 0.28, multiplier: 1.0 },

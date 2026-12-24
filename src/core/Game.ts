@@ -2,6 +2,7 @@ import * as THREE from 'three/webgpu';
 import { Input } from './Input';
 import { PostFX } from './PostFX';
 import { Level } from '../world/Level';
+import { RomaniarguesLevel, loadRomaniarguesData, RomaniarguesData } from '../world/RomaniarguesLevel';
 import { Player } from '../player/Player';
 import { Weapon } from '../weapon/Weapon';
 import { Effects } from '../weapon/Effects';
@@ -15,6 +16,12 @@ import { GameAssets } from '../world/assets';
 import { WEAPONS } from '../weapon/WeaponConfig';
 
 type GameState = 'menu' | 'playing' | 'paused' | 'dead';
+
+export type MapId = 'arena' | 'romaniargues';
+
+export interface GameOptions {
+  mapId?: MapId;
+}
 
 /** Répit entre deux vagues (secondes). */
 const WAVE_INTERMISSION = 5;
@@ -58,7 +65,13 @@ export class Game {
    * sur WebGL2 si WebGPU n'est pas disponible), l'initialise, puis
    * construit le jeu.
    */
-  static async create(canvas: HTMLCanvasElement, assets: GameAssets): Promise<Game> {
+  static async create(
+    canvas: HTMLCanvasElement,
+    assets: GameAssets,
+    options: GameOptions = {},
+  ): Promise<Game> {
+    const mapId = options.mapId ?? 'arena';
+    const mapData = mapId === 'romaniargues' ? await loadRomaniarguesData() : null;
     const renderer = new THREE.WebGPURenderer({
       canvas,
       // pas d'antialias ici : le sample count du renderer est hérité par
@@ -70,34 +83,38 @@ export class Game {
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 0.95;
+    renderer.toneMappingExposure = mapId === 'romaniargues' ? 0.82 : 0.95;
 
     await renderer.init();
 
     const isWebGPU = (renderer.backend as { isWebGPUBackend?: boolean }).isWebGPUBackend;
     console.info(`[FPS] Backend de rendu : ${isWebGPU ? 'WebGPU' : 'WebGL2 (fallback)'}`);
 
-    return new Game(canvas, renderer, assets);
+    return new Game(canvas, renderer, assets, mapId, mapData);
   }
 
   private constructor(
     private readonly canvas: HTMLCanvasElement,
     private readonly renderer: THREE.WebGPURenderer,
     assets: GameAssets,
+    private readonly mapId: MapId,
+    mapData: RomaniarguesData | null,
   ) {
     // HDRI réel : ciel visible + environnement PBR. Le node system du
     // WebGPURenderer applique le PMREM automatiquement (pmremTexture) —
     // ne PAS pré-filtrer soi-même, sinon double PMREM = environnement noir.
     this.scene.environment = assets.hdri;
     this.scene.background = assets.hdri;
-    this.scene.environmentIntensity = 1.0;
-    this.scene.fog = new THREE.Fog(0xa9b8c6, 55, 120);
+    this.scene.environmentIntensity = this.mapId === 'romaniargues' ? 0.65 : 1.0;
+    this.scene.fog = this.mapId === 'romaniargues'
+      ? new THREE.Fog(0xa9b8c6, 140, 650)
+      : new THREE.Fog(0xa9b8c6, 55, 120);
 
     this.camera = new THREE.PerspectiveCamera(
       75,
       window.innerWidth / window.innerHeight,
       0.05,
-      150,
+      this.mapId === 'romaniargues' ? 900 : 150,
     );
     this.scene.add(this.camera);
 
@@ -125,7 +142,12 @@ export class Game {
     this.camera.layers.enable(1);
 
     this.input = new Input(canvas);
-    this.level = new Level(this.scene, assets);
+    if (this.mapId === 'romaniargues' && !mapData) {
+      throw new Error('Données Romaniargues manquantes');
+    }
+    this.level = this.mapId === 'romaniargues'
+      ? new RomaniarguesLevel(this.scene, assets, mapData!)
+      : new Level(this.scene, assets);
     this.effects = new Effects(this.scene, this.camera);
     this.targets = new Targets(
       this.scene,
@@ -133,9 +155,10 @@ export class Game {
       this.audio,
       (pts) => this.addScore(pts),
       assets,
+      this.level,
     );
     this.player = new Player(this.camera, this.input, this.level);
-    this.zombies = new ZombieManager(this.scene, this.level, assets, ZOMBIES.walker, this.effects, {
+    this.zombies = new ZombieManager(this.scene, this.level, assets, ZOMBIES.infected, this.effects, {
       onPlayerDamage: (amount) => {
         if (this.state !== 'playing') return;
         this.player.takeDamage(amount);
@@ -160,7 +183,7 @@ export class Game {
     this.pickups = new Pickups(this.scene, assets, {
       onAmmo: (amount) => this.weapon.addReserve(amount),
       onHealth: (amount) => this.player.heal(amount),
-    });
+    }, this.level);
 
     // Post-processing TSL : GTAO + bloom + vignette + MSAA
     this.postfx = new PostFX(this.renderer, this.scene, this.camera);
@@ -172,13 +195,28 @@ export class Game {
     this.hud.onButton(() => this.handleButton());
     window.addEventListener('resize', () => this.onResize());
 
-    // Caméra de présentation pour le menu (vue de l'arène)
-    this.camera.position.set(0, 2.4, 16);
-    this.camera.lookAt(0, 1.2, -4);
+    // Caméra de présentation pour le menu. L’arène garde son cadrage
+    // historique ; Romaniargues utilise son point de départ réel.
+    if (this.mapId === 'romaniargues') {
+      const center = this.level.targetCenter;
+      const cameraX = center.x + 70;
+      const cameraZ = center.z + 85;
+      const cameraY = Math.max(
+        center.y + 48,
+        this.level.getGroundHeight(cameraX, cameraZ) + 22,
+      );
+      this.camera.position.set(cameraX, cameraY, cameraZ);
+      this.camera.lookAt(center.x, center.y + 2, center.z);
+    } else {
+      this.camera.position.set(0, 2.4, 16);
+      this.camera.lookAt(0, 1.2, -4);
+    }
 
     this.hud.showOverlay(
-      'FPS PHOTORÉALISTE',
-      'WebGPU · GTAO · PBR scanné · HDRI · survival zombie',
+      this.mapId === 'romaniargues' ? 'ROMANIARGUES' : 'FPS PHOTORÉALISTE',
+      this.mapId === 'romaniargues'
+        ? '800 × 800 m · OSM + IGN · prototype graybox · survival zombie'
+        : 'WebGPU · GTAO · PBR scanné · HDRI · survival zombie',
       'CLIQUE POUR JOUER',
     );
     this.hud.setScore(0);
@@ -327,9 +365,19 @@ export class Game {
       elapsed: +this.elapsed.toFixed(2),
       keys: [...this.input.keys],
       locked: this.input.locked,
+      map: {
+        id: this.mapId,
+        name: this.level.displayName,
+        bounds: this.level.bounds,
+        buildings: this.level instanceof RomaniarguesLevel ? this.level.buildingCount : 0,
+        spawnPoints: this.level.spawnPoints.length,
+        pickupPoints: this.level.pickupPoints.length,
+      },
       player: {
         x: +p.x.toFixed(3),
         y: +p.y.toFixed(3),
+        groundY: +this.level.getGroundHeight(p.x, p.z).toFixed(3),
+        supportY: +this.player.supportHeight.toFixed(3),
         z: +p.z.toFixed(3),
         vx: +v.x.toFixed(3),
         vy: +v.y.toFixed(3),

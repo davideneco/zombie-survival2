@@ -212,6 +212,33 @@ html, body {
 
 #overlay-controls b { color: #c8d6e5; }
 
+#map-selector {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin: 0 0 22px;
+  color: #7d8fa5;
+  font-size: 12px;
+  letter-spacing: 2px;
+}
+
+#map-selector a {
+  color: #c8d6e5;
+  padding: 7px 12px;
+  border: 1px solid #405066;
+  border-radius: 3px;
+  text-decoration: none;
+  letter-spacing: 1px;
+}
+
+#map-selector a:hover,
+#map-selector a.selected {
+  color: #14100a;
+  background: #e8b04b;
+  border-color: #e8b04b;
+}
+
 #overlay-button {
   background: #e8b04b;
   color: #14100a;
