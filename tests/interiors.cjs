@@ -39,13 +39,9 @@ const { openGame, report } = require('./harness.cjs');
       const dz = door.z - cz;
       const len = Math.hypot(dx, dz) || 1;
       const outside = { x: door.x + (dx / len) * 6, z: door.z + (dz / len) * 6 };
-      const target = level.interiorPoints.reduce(
-        (best, p) => {
-          const d = Math.hypot(p.x - door.x, p.z - door.z);
-          return d < best.d ? { p, d } : best;
-        },
-        { p: null, d: Infinity },
-      ).p;
+      // Cible : 1,5 m à l'intérieur de la porte (zone d'entrée dégagée), pas un
+      // point de mobilier qui peut être occupé par une table ou une caisse.
+      const target = { x: door.x - (dx / len) * 1.5, z: door.z - (dz / len) * 1.5 };
       const path = target ? nav.findPath(outside.x, outside.z, target.x, target.z) : null;
       return { outside, door, target, path: path ? path.length : null, floorY: floor.floorY, center: { x: cx, z: cz } };
     });

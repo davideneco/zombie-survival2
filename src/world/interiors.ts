@@ -28,7 +28,7 @@ export interface FootprintBuilding {
   baseY?: number;
 }
 
-export type ShellMaterial = 'facade' | 'interior' | 'floor' | 'roof' | 'frame';
+export type ShellMaterial = 'facade' | 'interior' | 'floor' | 'roof' | 'frame' | 'furniture' | 'lamp';
 
 export interface ShellResult {
   /** Géométries en coordonnées monde, groupées par matériau. */
@@ -108,7 +108,7 @@ function wallPanel(
 
 export function computeBuildingShell(building: FootprintBuilding, options: ShellOptions): ShellResult {
   const empty: ShellResult = {
-    geometries: { facade: [], interior: [], floor: [], roof: [], frame: [] },
+    geometries: { facade: [], interior: [], floor: [], roof: [], frame: [], furniture: [], lamp: [] },
     colliders: [],
     doors: [],
     floor: null,
@@ -129,7 +129,7 @@ export function computeBuildingShell(building: FootprintBuilding, options: Shell
   const wallTop = Math.max(floorY + height, options.minWallTop ?? floorY + height);
 
   const result: ShellResult = {
-    geometries: { facade: [], interior: [], floor: [], roof: [], frame: [] },
+    geometries: { facade: [], interior: [], floor: [], roof: [], frame: [], furniture: [], lamp: [] },
     colliders: [],
     doors: [],
     floor: null,
@@ -317,13 +317,99 @@ export function computeBuildingShell(building: FootprintBuilding, options: Shell
       // À distance des murs
       let tooClose = false;
       for (const collider of result.colliders) {
-        if (x > collider.min.x - 0.7 && x < collider.max.x + 0.7 && z > collider.min.z - 0.7 && z < collider.max.z + 0.7) {
+        if (x > collider.min.x - 1.0 && x < collider.max.x + 1.0 && z > collider.min.z - 1.0 && z < collider.max.z + 1.0) {
           tooClose = true;
           break;
         }
       }
       if (!tooClose) result.interiorPoints.push({ x, z, y: floorY });
     }
+  }
+
+  // Zone d'entrée dégagée : aucun meuble ne doit bloquer une porte ni le
+  // passage qui suit (sinon le bâtiment devient inutilisable).
+  const clearOfDoors = result.interiorPoints.filter(
+    (point) => !result.doors.some((door) => Math.hypot(point.x - door.x, point.z - door.z) < 2.5),
+  );
+  result.interiorPoints = clearOfDoors;
+
+  // --- Mobilier intérieur déterministe (tables, étagères, caisses) ---
+  const pushBox = (
+    material: ShellMaterial,
+    w: number,
+    h: number,
+    d: number,
+    cx: number,
+    cy: number,
+    cz: number,
+    angle: number,
+    collide: boolean,
+  ) => {
+    const geometry = new THREE.BoxGeometry(w, h, d);
+    if (angle !== 0) geometry.rotateY(angle);
+    geometry.translate(cx, cy + h / 2, cz);
+    result.geometries[material].push(geometry);
+    if (collide) {
+      result.colliders.push(
+        new THREE.Box3().setFromBufferAttribute(geometry.getAttribute('position') as THREE.BufferAttribute),
+      );
+    }
+  };
+  const hash = (n: number): number => {
+    const x = Math.sin(n * 127.1 + building.id * 0.017) * 43758.5453;
+    return x - Math.floor(x);
+  };
+  result.interiorPoints.forEach((point, index) => {
+    if (hash(index + 3) > 0.55) return; // une place sur deux environ : on garde des circulations
+    const roll = hash(index + 1);
+    const angle = (hash(index + 7) - 0.5) * 0.7;
+    const y = point.y;
+    if (roll < 0.34) {
+      // Table : plateau + quatre pieds
+      pushBox('furniture', 1.3, 0.07, 0.85, point.x, y + 0.74, point.z, angle, false);
+      for (const [ox, oz] of [[-0.55, -0.33], [0.55, -0.33], [-0.55, 0.33], [0.55, 0.33]]) {
+        pushBox('furniture', 0.08, 0.74, 0.08, point.x + ox, y, point.z + oz, angle, false);
+      }
+      result.colliders.push(
+        new THREE.Box3(
+          new THREE.Vector3(point.x - 0.7, y, point.z - 0.5),
+          new THREE.Vector3(point.x + 0.7, y + 0.82, point.z + 0.5),
+        ),
+      );
+    } else if (roll < 0.67) {
+      // Étagère / armoire
+      pushBox('furniture', 1.5, 1.9, 0.45, point.x, y, point.z, angle, true);
+    } else {
+      // Pile de caisses
+      pushBox('furniture', 0.62, 0.62, 0.62, point.x, y, point.z, angle, true);
+      if (hash(index + 13) > 0.45) {
+        pushBox('furniture', 0.5, 0.5, 0.5, point.x + 0.1, y + 0.62, point.z - 0.08, angle + 0.3, false);
+      }
+    }
+  });
+
+  // --- Lampadaire à chaque porte (poteau + tête émissive) ---
+  for (const door of result.doors) {
+    const dx = door.x - building.x;
+    const dz = door.z - building.z;
+    const len = Math.hypot(dx, dz) || 1;
+    // Sur le côté de l'ouverture (direction du mur), jamais dans l'axe de la porte
+    const sideX = Math.cos(door.angle);
+    const sideZ = -Math.sin(door.angle);
+    const offset = door.width / 2 + 0.9;
+    const lx = door.x + (dx / len) * 1.2 + sideX * offset;
+    const lz = door.z + (dz / len) * 1.2 + sideZ * offset;
+    const baseY = options.foundationY + 0.25;
+    const pole = new THREE.CylinderGeometry(0.07, 0.09, 3.4, 8);
+    pole.translate(lx, baseY + 1.7, lz);
+    result.geometries.frame.push(pole);
+    result.colliders.push(
+      new THREE.Box3(
+        new THREE.Vector3(lx - 0.12, baseY, lz - 0.12),
+        new THREE.Vector3(lx + 0.12, baseY + 3.4, lz + 0.12),
+      ),
+    );
+    pushBox('lamp', 0.42, 0.16, 0.42, lx, baseY + 3.4, lz, 0, false);
   }
 
   return result;

@@ -120,6 +120,8 @@ export class RomaniarguesLevel extends Level {
   private readonly interiorMaterial: THREE.MeshStandardMaterial;
   private readonly floorMaterial: THREE.MeshStandardMaterial;
   private readonly frameMaterial: THREE.MeshStandardMaterial;
+  private readonly furnitureMaterial: THREE.MeshStandardMaterial;
+  private readonly lampMaterial: THREE.MeshStandardMaterial;
   /** Sols des bâtiments visitables (le joueur marche dessus, pas sur le MNT). */
   readonly interiorFloors: { polygon: [number, number][]; floorY: number; minX: number; maxX: number; minZ: number; maxZ: number }[] = [];
   /** Portes générées (tests, mobilier, futur audio). */
@@ -178,6 +180,13 @@ export class RomaniarguesLevel extends Level {
     this.interiorMaterial = new THREE.MeshStandardMaterial({ color: 0xb3aa99, roughness: 0.95, metalness: 0, side: THREE.DoubleSide });
     this.floorMaterial = new THREE.MeshStandardMaterial({ color: 0x6d5a41, roughness: 0.88, metalness: 0.02, side: THREE.DoubleSide });
     this.frameMaterial = new THREE.MeshStandardMaterial({ color: 0x4a4238, roughness: 0.8, metalness: 0.1 });
+    this.furnitureMaterial = new THREE.MeshStandardMaterial({ color: 0x7d5f3f, roughness: 0.85, metalness: 0.03 });
+    this.lampMaterial = new THREE.MeshStandardMaterial({
+      color: 0x2a2620,
+      emissive: 0xffdf9e,
+      emissiveIntensity: 1.6,
+      roughness: 0.4,
+    });
 
     this.prepareTerrain();
     this.start.y = this.getGroundHeight(this.start.x, this.start.z);
@@ -495,6 +504,8 @@ export class RomaniarguesLevel extends Level {
       floor: [],
       roof: [],
       frame: [],
+      furniture: [],
+      lamp: [],
     };
     for (const building of this.data.buildings) {
       // Sur une pente, le volume descend jusqu'au point bas de l'emprise :
@@ -557,6 +568,8 @@ export class RomaniarguesLevel extends Level {
       floor: this.floorMaterial,
       roof: this.roofMaterial,
       frame: this.frameMaterial,
+      furniture: this.furnitureMaterial,
+      lamp: this.lampMaterial,
     };
     for (const key of Object.keys(buckets) as ShellMaterial[]) {
       const geometries = buckets[key];
