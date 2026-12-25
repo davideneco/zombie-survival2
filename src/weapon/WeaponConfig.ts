@@ -45,8 +45,11 @@ export const WEAPONS: Record<string, WeaponConfig> = {
     magSize: 30,
     reserveMax: 180,
     reloadDuration: 2.2,
-    hipPosition: [0.32, -0.28, -0.62],
-    adsPosition: [0, -0.21, -0.5],
+    // L'arme est centrée sur sa bounding box : reculée à 0,78 m, sa crosse
+    // reste à ~0,4 m de l'œil (avant : 0,25 m, d'où une arme démesurée et
+    // déformée par la perspective).
+    hipPosition: [0.3, -0.29, -0.95],
+    adsPosition: [0, -0.16, -0.72],
     hipFov: 75,
     adsFov: 52,
     recoilPitch: 0.005,

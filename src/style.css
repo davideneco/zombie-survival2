@@ -139,19 +139,29 @@ html, body {
 }
 
 #health-bar {
-  height: 10px;
-  background: rgba(255, 255, 255, 0.12);
-  border: 1px solid rgba(255, 255, 255, 0.35);
+  height: 12px;
+  background: rgba(0, 0, 0, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: 2px;
+  overflow: hidden;
 }
 
 #health-fill {
   height: 100%;
   width: 100%;
-  background: #d8e0e8;
+  background: linear-gradient(180deg, #8ce08a, #3f9d4a);
   transition: width 0.15s ease-out, background 0.3s;
 }
 
-#health-fill.low { background: #ff4444; }
+#health-fill.low { background: linear-gradient(180deg, #ff7a6e, #c62828); }
+
+#health-text {
+  margin-top: 4px;
+  font: 600 13px/1.2 system-ui, sans-serif;
+  color: #eef2f6;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+  letter-spacing: 0.04em;
+}
 
 #damage-flash {
   position: absolute;

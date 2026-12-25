@@ -9,6 +9,7 @@ export class Hud {
   private readonly ammoReserveEl = document.getElementById('ammo-reserve')!;
   private readonly reloadEl = document.getElementById('reload-indicator')!;
   private readonly healthFill = document.getElementById('health-fill')!;
+  private readonly healthText = document.getElementById('health-text')!;
   private readonly damageFlashEl = document.getElementById('damage-flash')!;
   private readonly overlay = document.getElementById('overlay')!;
   private readonly overlayTitle = document.getElementById('overlay-title')!;
@@ -20,6 +21,7 @@ export class Hud {
   private lastSpread = '';
   private lastCrosshairOpacity = -1;
   private lastHealthWidth = '';
+  private lastHealthLabel = '';
 
   setAmmo(mag: number, reserve: number): void {
     this.ammoMagEl.textContent = String(mag);
@@ -86,10 +88,15 @@ export class Hud {
     const ratio = Math.max(hp / max, 0);
     // Écriture DOM uniquement si la valeur change (sync à chaque frame).
     const w = `${(ratio * 100).toFixed(1)}%`;
+    const label = `${Math.max(Math.ceil(hp), 0)} PV`;
+    if (label !== this.lastHealthLabel) {
+      this.lastHealthLabel = label;
+      this.healthText.textContent = label;
+    }
+    this.healthFill.classList.toggle('low', ratio <= 0.3);
     if (w === this.lastHealthWidth) return;
     this.lastHealthWidth = w;
     this.healthFill.style.width = w;
-    this.healthFill.classList.toggle('low', ratio <= 0.3);
   }
 
   /** Flash rouge plein écran quand le joueur prend un coup. */

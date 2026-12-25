@@ -1,4 +1,5 @@
 import * as THREE from 'three/webgpu';
+import { gunmetalTexture } from './textures';
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
@@ -160,11 +161,17 @@ function prepareModel(model: THREE.Group): void {
  */
 function enhanceWeaponMaterials(model: THREE.Group, gunMetal: PBRSet): void {
   const PART_PARAMS: Record<string, { color: number; metalness: number; roughness: number }> = {
-    Primary: { color: 0x424852, metalness: 0.7, roughness: 0.55 }, // carcasse : acier bleui
-    Secondary: { color: 0x33383f, metalness: 0.25, roughness: 0.7 }, // polymère
-    Highlight: { color: 0x9aa2ac, metalness: 0.8, roughness: 0.4 }, // métal usé clair
+    // Teintes claires : un métal sombre (metalness élevé + albedo foncé) rend
+    // quasi noir sans environnement très lumineux. On garde le détail des maps
+    // de surface et on laisse la lumière dessiner les volumes.
+    Primary: { color: 0x6f7681, metalness: 0.45, roughness: 0.42 }, // carcasse : acier bleui
+    Secondary: { color: 0x4a5058, metalness: 0.15, roughness: 0.55 }, // polymère
+    Highlight: { color: 0x9aa3ad, metalness: 0.6, roughness: 0.32 }, // métal usé clair
   };
   const cache = new Map<string, THREE.MeshStandardMaterial>();
+  // Détail d'albedo procédural (métal brossé, rayures) : sans lui l'arme est
+  // une surface plane qui ressemble à du plastique.
+  const detail = gunmetalTexture();
   model.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
     if (!mesh.isMesh) return;
@@ -176,12 +183,13 @@ function enhanceWeaponMaterials(model: THREE.Group, gunMetal: PBRSet): void {
         const params = PART_PARAMS[std.name] ?? PART_PARAMS.Primary;
         m = new THREE.MeshStandardMaterial({
           color: params.color,
+          map: detail,
           normalMap: gunMetal.normalMap,
           normalScale: new THREE.Vector2(1.0, 1.0),
           roughnessMap: gunMetal.armMap,
           roughness: params.roughness,
           metalness: params.metalness,
-          envMapIntensity: 1.8,
+          envMapIntensity: 1.25,
         });
         cache.set(std.name, m);
       }
