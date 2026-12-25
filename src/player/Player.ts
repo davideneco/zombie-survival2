@@ -59,7 +59,7 @@ export class Player {
 
   private readonly radius = 0.35;
   private readonly height = 1.8;
-  private readonly eyeHeight = 1.62;
+  readonly eyeHeight = 1.62;
   private readonly walkSpeed = 5.2;
   private readonly sprintSpeed = 8.4;
   private readonly jumpSpeed = 7.2;

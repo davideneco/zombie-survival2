@@ -50,6 +50,12 @@ interface Zombie {
   /** Ligne de vue mise en cache (échantillonnage grille coûteux). */
   losTimer: number;
   losCached: boolean;
+  /** Anti-blocage : temps sans progression, écart latéral en cours. */
+  stuckTime: number;
+  nudgeTime: number;
+  nudgeSign: number;
+  lastX: number;
+  lastZ: number;
 }
 
 export interface ZombieCallbacks {
@@ -117,7 +123,9 @@ export class ZombieManager {
           : new THREE.CapsuleGeometry(def.radius * h, (def.length ?? 0) * h, 4, 8);
     }
     scene.add(this.group);
-    this.nav = NavGrid.build(level, { agentRadius: config.radius * 0.9 });
+    // Inflation volontairement modeste : des portes de 1,7 m doivent rester
+    // franchissables dans la grille, le push-out AABB gère le contact.
+    this.nav = NavGrid.build(level, { agentRadius: config.radius * 0.55 });
   }
 
   /** Fait apparaître un zombie à (x, z). Retourne son index.
@@ -206,6 +214,11 @@ export class ZombieManager {
       goalZ: z,
       losTimer: 0,
       losCached: false,
+      stuckTime: 0,
+      nudgeTime: 0,
+      nudgeSign: 1,
+      lastX: x,
+      lastZ: z,
     };
     this.zombies.push(zombie);
     if (countInWave) this.spawnedInWave++;
@@ -434,6 +447,26 @@ export class ZombieManager {
       if (steer) {
         p.x += steer.x * z.speed * dt;
         p.z += steer.z * z.speed * dt;
+        // Anti-blocage : un zombie qui ne progresse plus (coincé sur une caisse,
+        // un angle de mur) fait un écart latéral et recalcule son chemin au lieu
+        // de rester planté indéfiniment.
+        const progressed = Math.hypot(p.x - z.lastX, p.z - z.lastZ);
+        z.lastX = p.x;
+        z.lastZ = p.z;
+        if (progressed < z.speed * dt * 0.3) z.stuckTime += dt;
+        else z.stuckTime = Math.max(0, z.stuckTime - dt * 2);
+        if (z.stuckTime > 0.45) {
+          z.stuckTime = 0;
+          z.nudgeTime = 0.45;
+          z.nudgeSign = Math.random() < 0.5 ? -1 : 1;
+          z.path = null;
+          z.repathTimer = 0;
+        }
+        if (z.nudgeTime > 0) {
+          z.nudgeTime -= dt;
+          p.x += -steer.z * z.nudgeSign * z.speed * dt;
+          p.z += steer.x * z.nudgeSign * z.speed * dt;
+        }
         this.faceDir(z, steer.x, steer.z);
         // Penchement avant proportionnel à la vitesse (plus de poids)
         if (z.model) z.model.rotation.x = Math.min(z.speed * 0.04, 0.15);

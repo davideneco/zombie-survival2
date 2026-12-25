@@ -70,9 +70,19 @@ const query = process.argv[2] || '';
       // Tous les segments du chemin doivent rester praticables
       const pathCheck = await g.eval(
         ([a, b]) => {
-          const nav = window.__game.zombies.nav;
+          const game = window.__game;
+          const nav = game.zombies.nav;
+          const level = game.level;
           const pts = nav.findPath(a.x, a.z, b.x, b.z);
-          if (!pts) return { ok: false, raison: 'null' };
+          if (!pts) return { ok: false, raison: 'null', samples: 0, écartArrivée: -1 };
+          // Contrôle contre les VRAIS colliders (pas les cellules de la grille,
+          // qui sont une approximation) : le chemin ne doit traverser aucun
+          // obstacle qui gêne un corps entre 0,45 m et 1,8 m au-dessus du sol.
+          const obstacles = level.colliders.filter((c) => {
+            const gy = level.getGroundHeight((c.min.x + c.max.x) / 2, (c.min.z + c.max.z) / 2);
+            return c.max.y - gy > 0.45 && c.min.y - gy < 1.8;
+          });
+          const marge = 0.05;
           let prev = { x: a.x, z: a.z };
           let samples = 0;
           for (const p of pts) {
@@ -80,9 +90,13 @@ const query = process.argv[2] || '';
             const n = Math.max(1, Math.ceil(d / 0.2));
             for (let i = 0; i <= n; i++) {
               const t = i / n;
+              const x = prev.x + (p.x - prev.x) * t;
+              const z = prev.z + (p.z - prev.z) * t;
               samples += 1;
-              if (nav.isBlockedWorld(prev.x + (p.x - prev.x) * t, prev.z + (p.z - prev.z) * t)) {
-                return { ok: false, raison: 'segment dans un obstacle', samples };
+              for (const c of obstacles) {
+                if (x > c.min.x + marge && x < c.max.x - marge && z > c.min.z + marge && z < c.max.z - marge) {
+                  return { ok: false, raison: 'segment dans un obstacle réel', samples, écartArrivée: -1 };
+                }
               }
             }
             prev = p;
@@ -92,7 +106,7 @@ const query = process.argv[2] || '';
         },
         [scenario.a, scenario.b],
       );
-      checks.push({ ok: pathCheck.ok, label: 'chemin entièrement praticable', detail: `${pathCheck.samples} échantillons ${pathCheck.raison ?? ''}` });
+      checks.push({ ok: pathCheck.ok, label: 'chemin sans traverser d’obstacle réel', detail: `${pathCheck.samples} échantillons ${pathCheck.raison ?? ''}` });
       checks.push({ ok: pathCheck.ok && pathCheck.écartArrivée < 2, label: 'arrivée à destination', detail: `écart ${pathCheck.écartArrivée} m` });
 
       // --- 3) Comportement : le zombie contourne l'obstacle pour atteindre le joueur ---

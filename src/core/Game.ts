@@ -428,7 +428,15 @@ export class Game {
    * pour que la caméra regarde (x, y, z).
    */
   debugAimAt(x: number, y: number, z: number): void {
-    const origin = this.camera.getWorldPosition(new THREE.Vector3());
+    // Origine = position du joueur + hauteur des yeux, PAS la caméra : celle-ci
+    // n'est resynchronisée qu'à la frame suivante, si bien qu'un
+    // debugTeleport() suivi immédiatement d'un debugAimAt() visait depuis
+    // l'ancienne position (tests qui marchaient dans la mauvaise direction).
+    const origin = new THREE.Vector3(
+      this.player.position.x,
+      this.player.position.y + this.player.eyeHeight,
+      this.player.position.z,
+    );
     const dx = x - origin.x;
     const dy = y - origin.y;
     const dz = z - origin.z;
@@ -445,5 +453,10 @@ export class Game {
     this.player.position.set(x, y, z);
     this.player.velocity.set(0, 0, 0);
     if (yaw !== undefined) this.player.yaw = yaw;
+    // Resynchronise la caméra tout de suite : les tests enchaînent
+    // téléportation, visée et captures sans attendre une frame.
+    this.camera.position.set(x, y + this.player.eyeHeight, z);
+    this.camera.rotation.set(this.player.pitch, this.player.yaw, 0);
+    this.camera.updateMatrixWorld(true);
   }
 }

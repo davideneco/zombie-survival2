@@ -90,11 +90,12 @@ export class NavGrid {
   readonly agentRadius: number;
 
   private readonly blocked: Uint8Array;
-  private readonly gScore: Float32Array;
-  private readonly cameFrom: Int32Array;
-  private readonly stamp: Uint32Array;
-  private readonly closed: Uint32Array;
-  private searchId = 0;
+  // État A* en Maps : seul le coût des nœuds réellement visités est payé.
+  // Avec des typed arrays sur toute la grille, une map de 800 m à 0,4 m de
+  // cellule coûterait ~70 Mo rien que pour la recherche.
+  private gScore = new Map<number, number>();
+  private cameFrom = new Map<number, number>();
+  private closed = new Set<number>();
 
   private constructor(
     minX: number,
@@ -110,18 +111,13 @@ export class NavGrid {
     this.rows = rows;
     this.cellSize = cellSize;
     this.agentRadius = agentRadius;
-    const n = cols * rows;
-    this.blocked = new Uint8Array(n);
-    this.gScore = new Float32Array(n);
-    this.cameFrom = new Int32Array(n);
-    this.stamp = new Uint32Array(n);
-    this.closed = new Uint32Array(n);
+    this.blocked = new Uint8Array(cols * rows);
   }
 
   /** Construit la grille d'un niveau (une fois, les colliders sont statiques). */
   static build(level: Level, options: NavGridOptions = {}): NavGrid {
     const agentRadius = options.agentRadius ?? 0.3;
-    const maxCells = options.maxCellsPerAxis ?? 1024;
+    const maxCells = options.maxCellsPerAxis ?? 2048;
 
     // Emprise : bounds explicite, sinon enveloppe des colliders et des points
     // d'intérêt (départ, spawns), avec une marge.
@@ -238,7 +234,9 @@ export class NavGrid {
     const dx = bx - ax;
     const dz = bz - az;
     const dist = Math.hypot(dx, dz);
-    const steps = Math.max(1, Math.ceil(dist / (this.cellSize * 0.5)));
+    // Échantillonnage fin : un pas trop grand sautait des cellules bloquées
+    // fines et le lissage faisait traverser un obstacle.
+    const steps = Math.max(1, Math.ceil(dist / (this.cellSize * 0.3)));
     for (let i = 0; i <= steps; i++) {
       const t = i / steps;
       if (this.isBlockedWorld(ax + dx * t, az + dz * t)) return false;
@@ -262,8 +260,9 @@ export class NavGrid {
     const goalIndex = this.rowOf(goal.z) * this.cols + this.colOf(goal.x);
     if (startIndex === goalIndex) return [{ x: gx, z: gz }];
 
-    this.searchId += 1;
-    const id = this.searchId;
+    this.gScore = new Map<number, number>();
+    this.cameFrom = new Map<number, number>();
+    this.closed = new Set<number>();
     const heap = new MinHeap();
     const goalCol = goalIndex % this.cols;
     const goalRow = (goalIndex - goalCol) / this.cols;
@@ -275,9 +274,8 @@ export class NavGrid {
       return (dx + dz) + (Math.SQRT2 - 2) * Math.min(dx, dz);
     };
 
-    this.gScore[startIndex] = 0;
-    this.cameFrom[startIndex] = -1;
-    this.stamp[startIndex] = id;
+    this.gScore.set(startIndex, 0);
+    this.cameFrom.set(startIndex, -1);
     heap.push({ index: startIndex, f: heuristic(startIndex) });
 
     let iterations = 0;
@@ -286,8 +284,8 @@ export class NavGrid {
       iterations += 1;
       const current = heap.pop()!;
       const index = current.index;
-      if (this.closed[index] === id) continue;
-      this.closed[index] = id;
+      if (this.closed.has(index)) continue;
+      this.closed.add(index);
       if (index === goalIndex) {
         found = true;
         break;
@@ -305,13 +303,12 @@ export class NavGrid {
             if (this.isBlockedCell(col + dc, row) || this.isBlockedCell(col, row + dr)) continue;
           }
           const next = nr * this.cols + nc;
-          if (this.closed[next] === id) continue;
+          if (this.closed.has(next)) continue;
           const step = dc !== 0 && dr !== 0 ? Math.SQRT2 : 1;
-          const tentative = this.gScore[index] + step;
-          if (this.stamp[next] !== id || tentative < this.gScore[next]) {
-            this.stamp[next] = id;
-            this.gScore[next] = tentative;
-            this.cameFrom[next] = index;
+          const tentative = (this.gScore.get(index) ?? Infinity) + step;
+          if (tentative < (this.gScore.get(next) ?? Infinity)) {
+            this.gScore.set(next, tentative);
+            this.cameFrom.set(next, index);
             heap.push({ index: next, f: tentative + heuristic(next) });
           }
         }
@@ -325,7 +322,7 @@ export class NavGrid {
     let guard = 0;
     while (cursor !== -1 && guard < this.cols * this.rows) {
       raw.push(this.centerOf(cursor));
-      cursor = this.cameFrom[cursor];
+      cursor = this.cameFrom.get(cursor) ?? -1;
       guard += 1;
       if (cursor === startIndex) {
         raw.push(this.centerOf(startIndex));

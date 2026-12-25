@@ -93,9 +93,16 @@ Dossier : `D:\AI\Jeux FPS realiste`. **Répondre à l'utilisateur en français.*
   (direct si ligne de vue, sinon waypoints recalculés toutes les 0,7-1,3 s).
   Tests `node tests/nav.cjs` et `node tests/nav.cjs "?map=romaniargues"` (11/11).
   Reste de la phase 3 : audio positionnel (audio gelé par l'utilisateur).
-- ⬜ Phase 4 : horde & perf (LOD selon le modèle : 24k tris pour infected,
+- ⬜ Phase 4 : horde & perf (broadphase de colliders : ~3000 colliders depuis
+  les intérieurs, à optimiser) (LOD selon le modèle : 24k tris pour infected,
   ~83k pour Walker ; pistes InstancedMesh2/threeSBML).
 - ⬜ Phase 5 : arsenal (2ᵉ arme, switch, mêlée).
+- 🟡 Phase 6 (en cours) : **intérieurs visitables** — `src/world/interiors.ts`
+  génère coquille (porte + fenêtres), cloisons découpées au polygone, sol, toit
+  et colliders ; MNT suréchantillonné 129² avec plate-forme par bâtiment ;
+  `getGroundHeight` tient compte des planchers. 41/47 bâtiments visitables,
+  test `node tests/interiors.cjs` (7/7 : dont traversée de porte à pied).
+  Restent : mobilier intérieur, détail des rues, éclairage, perf (340k tris).
 - 🟡 Phase 6 : **prototype Romaniargues 800 × 800 m jouable et sélectionnable**
   (47 bâtiments OSM ODbL, MNT IGN, routes, spawns, pickups, collisions terrain) ;
   l’arène historique reste la map par défaut. Restent à faire : intérieurs et

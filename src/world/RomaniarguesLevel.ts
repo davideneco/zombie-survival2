@@ -1,3 +1,5 @@
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { computeBuildingShell, pointInPolygon, ShellMaterial } from './interiors';
 import * as THREE from 'three/webgpu';
 import { GameAssets, pbrMaterial } from './assets';
 import { Level, LevelBounds, LevelPoint } from './Level';
@@ -97,6 +99,14 @@ export async function loadRomaniarguesData(): Promise<RomaniarguesData> {
 export class RomaniarguesLevel extends Level {
   private readonly data: RomaniarguesData;
   private terrainMesh: THREE.Mesh | null = null;
+  /** MNT suréchantillonné + plates-formes de bâtiments (utilisé par le mesh
+   *  rendu ET par getGroundHeight, pour rester identiques). */
+  private heights: Float32Array = new Float32Array(0);
+  private gridW = 0;
+  private gridH = 0;
+  /** Résolution cible du MNT : 25×25 sur 800 m donne des cellules de 33 m,
+   *  inutilisable pour des intérieurs (tous les bâtiments seraient en pente). */
+  private static readonly TERRAIN_RES = 129;
   private readonly start: LevelPoint;
   private readonly startYaw: number;
   private readonly spawns: LevelPoint[];
@@ -107,6 +117,17 @@ export class RomaniarguesLevel extends Level {
   private readonly groundMaterial: THREE.MeshStandardMaterial;
   private readonly roadMaterial: THREE.MeshStandardMaterial;
   private readonly waterMaterial: THREE.MeshStandardMaterial;
+  private readonly interiorMaterial: THREE.MeshStandardMaterial;
+  private readonly floorMaterial: THREE.MeshStandardMaterial;
+  private readonly frameMaterial: THREE.MeshStandardMaterial;
+  /** Sols des bâtiments visitables (le joueur marche dessus, pas sur le MNT). */
+  readonly interiorFloors: { polygon: [number, number][]; floorY: number; minX: number; maxX: number; minZ: number; maxZ: number }[] = [];
+  /** Portes générées (tests, mobilier, futur audio). */
+  readonly doors: { x: number; z: number; width: number; angle: number }[] = [];
+  /** Points intérieurs libres pour le mobilier. */
+  readonly interiorPoints: { x: number; z: number; y: number }[] = [];
+  /** Nombre de bâtiments réellement visitables (debug et tests). */
+  detailedBuildingCount = 0;
 
   constructor(scene: THREE.Scene, assets: GameAssets, data: RomaniarguesData) {
     super(scene, assets, false);
@@ -122,14 +143,15 @@ export class RomaniarguesLevel extends Level {
       maxZ: data.terrain.maxZ,
     };
     this.wallMaterial = pbrMaterial(assets.wall, {
-      color: 0x9b8d76,
+      color: 0xc9bda6,
       normalScale: 0.65,
       aoIntensity: 0.75,
     });
     this.roofMaterial = new THREE.MeshStandardMaterial({
-      color: 0x3c3834,
+      color: 0x4a443e,
       roughness: 0.92,
       metalness: 0.05,
+      side: THREE.DoubleSide, // visible depuis l'intérieur comme depuis le ciel
     });
     this.groundMaterial = new THREE.MeshStandardMaterial({
       vertexColors: true,
@@ -153,6 +175,12 @@ export class RomaniarguesLevel extends Level {
       side: THREE.DoubleSide,
     });
 
+    this.interiorMaterial = new THREE.MeshStandardMaterial({ color: 0xb3aa99, roughness: 0.95, metalness: 0, side: THREE.DoubleSide });
+    this.floorMaterial = new THREE.MeshStandardMaterial({ color: 0x6d5a41, roughness: 0.88, metalness: 0.02, side: THREE.DoubleSide });
+    this.frameMaterial = new THREE.MeshStandardMaterial({ color: 0x4a4238, roughness: 0.8, metalness: 0.1 });
+
+    this.prepareTerrain();
+    this.start.y = this.getGroundHeight(this.start.x, this.start.z);
     this.buildTerrain();
     this.buildRoads();
     this.buildBuildings();
@@ -213,18 +241,37 @@ export class RomaniarguesLevel extends Level {
    * colliders de limite empêchent les acteurs d'atteindre ces coordonnées.
    */
   override getGroundHeight(x: number, z: number): number {
+    const terrain = this.terrainHeight(x, z);
+    const floor = this.floorAt(x, z);
+    // Dans un bâtiment visitable on marche sur son plancher (jamais en dessous)
+    return floor !== null ? Math.max(terrain, floor) : terrain;
+  }
+
+  /** Hauteur du plancher intérieur sous (x, z), ou null. */
+  private floorAt(x: number, z: number): number | null {
+    for (const floor of this.interiorFloors) {
+      if (x < floor.minX || x > floor.maxX || z < floor.minZ || z > floor.maxZ) continue;
+      if (pointInPolygon(x, z, floor.polygon)) return floor.floorY;
+    }
+    return null;
+  }
+
+  /** Hauteur du MNT seul (triangulation identique au mesh rendu). */
+  private terrainHeight(x: number, z: number): number {
     const t = this.data.terrain;
+    const width = this.gridW;
+    const height = this.gridH;
     const gx = (THREE.MathUtils.clamp(x, t.minX, t.maxX) - t.minX) /
-      (t.maxX - t.minX) * (t.width - 1);
+      (t.maxX - t.minX) * (width - 1);
     const gz = (THREE.MathUtils.clamp(z, t.minZ, t.maxZ) - t.minZ) /
-      (t.maxZ - t.minZ) * (t.height - 1);
+      (t.maxZ - t.minZ) * (height - 1);
     const x0 = Math.floor(gx);
     const z0 = Math.floor(gz);
-    const x1 = Math.min(x0 + 1, t.width - 1);
-    const z1 = Math.min(z0 + 1, t.height - 1);
+    const x1 = Math.min(x0 + 1, width - 1);
+    const z1 = Math.min(z0 + 1, height - 1);
     const tx = gx - x0;
     const tz = gz - z0;
-    const h = (ix: number, iz: number) => t.heights[iz * t.width + ix];
+    const h = (ix: number, iz: number) => this.heights[iz * width + ix];
     const h00 = h(x0, z0);
     const h10 = h(x1, z0);
     const h01 = h(x0, z1);
@@ -274,28 +321,117 @@ export class RomaniarguesLevel extends Level {
     });
   }
 
+  /**
+   * Suréchantillonne le MNT source (bilinéaire) puis incruste une plate-forme
+   * plane par bâtiment : c'est ce qui rend les intérieurs praticables (sol
+   * plat, porte sans marche) et le relief plus lisible.
+   */
+  private prepareTerrain(): void {
+    const t = this.data.terrain;
+    const res = RomaniarguesLevel.TERRAIN_RES;
+    const w = res;
+    const h = res;
+    const heights = new Float32Array(w * h);
+    const sampleSource = (x: number, z: number): number => {
+      const gx = THREE.MathUtils.clamp((x - t.minX) / (t.maxX - t.minX), 0, 1) * (t.width - 1);
+      const gz = THREE.MathUtils.clamp((z - t.minZ) / (t.maxZ - t.minZ), 0, 1) * (t.height - 1);
+      const x0 = Math.floor(gx);
+      const z0 = Math.floor(gz);
+      const x1 = Math.min(x0 + 1, t.width - 1);
+      const z1 = Math.min(z0 + 1, t.height - 1);
+      const tx = gx - x0;
+      const tz = gz - z0;
+      const at = (ix: number, iz: number) => t.heights[iz * t.width + ix];
+      const h00 = at(x0, z0);
+      const h10 = at(x1, z0);
+      const h01 = at(x0, z1);
+      const h11 = at(x1, z1);
+      return (h00 * (1 - tx) + h10 * tx) * (1 - tz) + (h01 * (1 - tx) + h11 * tx) * tz;
+    };
+    for (let row = 0; row < h; row++) {
+      const z = t.minZ + ((t.maxZ - t.minZ) * row) / (h - 1);
+      for (let col = 0; col < w; col++) {
+        const x = t.minX + ((t.maxX - t.minX) * col) / (w - 1);
+        heights[row * w + col] = sampleSource(x, z);
+      }
+    }
+
+    // Plates-formes : un niveau constant par bâtiment, étendu de 2,5 m.
+    const cellX = (t.maxX - t.minX) / (w - 1);
+    const cellZ = (t.maxZ - t.minZ) / (h - 1);
+    for (const building of this.data.buildings) {
+      const polygon = building.polygon;
+      let area = 0;
+      for (let i = 0; i < polygon.length - 1; i++) {
+        area += polygon[i][0] * polygon[i + 1][1] - polygon[i + 1][0] * polygon[i][1];
+      }
+      area = Math.abs(area / 2);
+      if (area < 18) continue;
+      const padY = polygon.reduce((sum, [x, z]) => sum + sampleSource(x, z), 0) / polygon.length;
+      // Marge >= une cellule de la grille : tous les sommets sous le bâtiment
+      // et autour sont à padY, donc le mesh rendu y est exactement plat (et
+      // getGroundHeight reste identique aux triangles rendus).
+      const margin = Math.max(3, cellX * 1.25, cellZ * 1.25);
+      const scale = 1 + margin / Math.max(1, Math.sqrt(area));
+      const expanded = polygon.map(([x, z]) => [
+        building.x + (x - building.x) * scale,
+        building.z + (z - building.z) * scale,
+      ]) as [number, number][];
+      const minX = Math.min(...expanded.map((p) => p[0]));
+      const maxX = Math.max(...expanded.map((p) => p[0]));
+      const minZ = Math.min(...expanded.map((p) => p[1]));
+      const maxZ = Math.max(...expanded.map((p) => p[1]));
+      let touched = 0;
+      for (let row = 0; row < h; row++) {
+        const z = t.minZ + cellZ * row;
+        if (z < minZ || z > maxZ) continue;
+        for (let col = 0; col < w; col++) {
+          const x = t.minX + cellX * col;
+          if (x < minX || x > maxX) continue;
+          if (pointInPolygon(x, z, expanded)) {
+            heights[row * w + col] = padY;
+            touched += 1;
+          }
+        }
+      }
+      if (touched === 0) {
+        // Garantit au moins un sommet à niveau pour les petites emprises
+        const col = Math.round((building.x - t.minX) / cellX);
+        const row = Math.round((building.z - t.minZ) / cellZ);
+        if (col >= 0 && col < w && row >= 0 && row < h) heights[row * w + col] = padY;
+      }
+    }
+
+    this.heights = heights;
+    this.gridW = w;
+    this.gridH = h;
+  }
+
   private buildTerrain(): void {
     const t = this.data.terrain;
+    const width = this.gridW;
+    const height = this.gridH;
+    const heights = this.heights;
     const positions: number[] = [];
     const colors: number[] = [];
     const indices: number[] = [];
     const color = new THREE.Color();
 
-    for (let row = 0; row < t.height; row++) {
-      const z = t.minZ + (t.maxZ - t.minZ) * row / (t.height - 1);
-      for (let col = 0; col < t.width; col++) {
-        const x = t.minX + (t.maxX - t.minX) * col / (t.width - 1);
-        const y = t.heights[row * t.width + col];
+    for (let row = 0; row < height; row++) {
+      const z = t.minZ + (t.maxZ - t.minZ) * row / (height - 1);
+      for (let col = 0; col < width; col++) {
+        const x = t.minX + (t.maxX - t.minX) * col / (width - 1);
+        const y = heights[row * width + col];
         positions.push(x, y, z);
         this.groundColor(x, z, y, color);
         colors.push(color.r, color.g, color.b);
       }
     }
-    for (let row = 0; row < t.height - 1; row++) {
-      for (let col = 0; col < t.width - 1; col++) {
-        const a = row * t.width + col;
+    for (let row = 0; row < height - 1; row++) {
+      for (let col = 0; col < width - 1; col++) {
+        const a = row * width + col;
         const b = a + 1;
-        const c = a + t.width;
+        const c = a + width;
         const d = c + 1;
         // Winding vue du dessus (+Y).
         indices.push(a, c, b, b, c, d);
@@ -353,14 +489,57 @@ export class RomaniarguesLevel extends Level {
   }
 
   private buildBuildings(): void {
+    const buckets: Record<ShellMaterial, THREE.BufferGeometry[]> = {
+      facade: [],
+      interior: [],
+      floor: [],
+      roof: [],
+      frame: [],
+    };
     for (const building of this.data.buildings) {
       // Sur une pente, le volume descend jusqu'au point bas de l'emprise :
       // il ne flotte pas au-dessus du MNT et son collider reste continu.
-      const groundValues = building.polygon.map(([x, z]) => this.getGroundHeight(x, z));
-      groundValues.push(this.getGroundHeight(building.x, building.z));
+      const groundValues = building.polygon.map(([x, z]) => this.terrainHeight(x, z));
+      groundValues.push(this.terrainHeight(building.x, building.z));
       const minGround = Math.min(...groundValues);
       const maxGround = Math.max(...groundValues);
-      const mesh = this.makeBuilding(building, maxGround - minGround);
+      const variation = maxGround - minGround;
+
+      // Intérieur visitable : le plancher est calé sur le terrain **au niveau
+      // de la porte** (pas de marche à franchir), et les murs montent au-dessus
+      // du point haut de l'emprise pour ne jamais être enterrés. La pente à
+      // l'intérieur est gérée par getGroundHeight (max terrain / plancher).
+      const provisional = computeBuildingShell(building, {
+        floorY: maxGround + 0.02,
+        foundationY: minGround,
+        doorReference: this.start,
+      });
+      let shell = provisional;
+      if (provisional.floor && provisional.doors.length > 0) {
+        const door = provisional.doors[0];
+        const doorGround = this.terrainHeight(door.x, door.z);
+        shell = computeBuildingShell(building, {
+          floorY: doorGround + 0.02,
+          foundationY: minGround,
+          doorReference: this.start,
+          minWallTop: maxGround + 2.3,
+        });
+      }
+
+      if (shell && shell.floor) {
+        this.detailedBuildingCount += 1;
+        for (const key of Object.keys(buckets) as ShellMaterial[]) {
+          buckets[key].push(...shell.geometries[key]);
+        }
+        this.colliders.push(...shell.colliders);
+        this.interiorFloors.push(shell.floor);
+        this.doors.push(...shell.doors);
+        this.interiorPoints.push(...shell.interiorPoints);
+        continue;
+      }
+
+      // Repli : volume plein historique (petite surface ou forte pente)
+      const mesh = this.makeBuilding(building, variation);
       mesh.position.set(building.x, minGround, building.z);
       mesh.castShadow = true;
       mesh.receiveShadow = true;
@@ -369,6 +548,28 @@ export class RomaniarguesLevel extends Level {
       this.shootables.push(mesh);
       mesh.updateMatrixWorld(true);
       this.colliders.push(new THREE.Box3().setFromObject(mesh));
+    }
+
+    // Fusion par matériau : toute la map tient en quelques draw calls.
+    const materials: Record<ShellMaterial, THREE.Material> = {
+      facade: this.wallMaterial,
+      interior: this.interiorMaterial,
+      floor: this.floorMaterial,
+      roof: this.roofMaterial,
+      frame: this.frameMaterial,
+    };
+    for (const key of Object.keys(buckets) as ShellMaterial[]) {
+      const geometries = buckets[key];
+      if (geometries.length === 0) continue;
+      const merged = mergeGeometries(geometries, false);
+      for (const geometry of geometries) geometry.dispose();
+      if (!merged) continue;
+      const mesh = new THREE.Mesh(merged, materials[key]);
+      mesh.castShadow = key === 'facade' || key === 'roof';
+      mesh.receiveShadow = true;
+      mesh.name = `batiments-${key}`;
+      this.group.add(mesh);
+      this.shootables.push(mesh);
     }
   }
 
@@ -559,18 +760,4 @@ export class RomaniarguesLevel extends Level {
     scene.add(sun.target);
     scene.add(new THREE.HemisphereLight(0xbfd4ff, 0x35402d, 0.65));
   }
-}
-
-function pointInPolygon(x: number, z: number, polygon: [number, number][]): boolean {
-  let inside = false;
-  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
-    const xi = polygon[i][0];
-    const zi = polygon[i][1];
-    const xj = polygon[j][0];
-    const zj = polygon[j][1];
-    const intersect = (zi > z) !== (zj > z) &&
-      x < (xj - xi) * (z - zi) / ((zj - zi) || Number.EPSILON) + xi;
-    if (intersect) inside = !inside;
-  }
-  return inside;
 }
