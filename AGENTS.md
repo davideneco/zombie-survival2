@@ -93,9 +93,11 @@ Dossier : `D:\AI\Jeux FPS realiste`. **Répondre à l'utilisateur en français.*
   (direct si ligne de vue, sinon waypoints recalculés toutes les 0,7-1,3 s).
   Tests `node tests/nav.cjs` et `node tests/nav.cjs "?map=romaniargues"` (11/11).
   Reste de la phase 3 : audio positionnel (audio gelé par l'utilisateur).
-- ⬜ Phase 4 : horde & perf (broadphase de colliders : ~3000 colliders depuis
-  les intérieurs, à optimiser) (LOD selon le modèle : 24k tris pour infected,
-  ~83k pour Walker ; pistes InstancedMesh2/threeSBML).
+- ⬜ Phase 4 : horde & perf — broadphase de colliders livrée (commit dédié) ;
+  **perf de rendu livrée** (props simplifiés + instanciés, murs d'intérieurs
+  allégés : arène 1,35 M → 423k tris/frame, voir README « Performance de
+  rendu »). Reste : drones (~120 draw calls/frame), LOD zombies (24k tris
+  ×3 passages, 10 vivants max), MNT 129².
 - ⬜ Phase 5 : arsenal (2ᵉ arme, switch, mêlée).
 - 🟡 Phase 6 (en cours) : **intérieurs visitables** — `src/world/interiors.ts`
   génère coquille (porte + fenêtres), cloisons découpées au polygone, sol, toit

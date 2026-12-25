@@ -1,5 +1,6 @@
 import * as THREE from 'three/webgpu';
 import { gunmetalTexture } from './textures';
+import { mergeModelByMaterial, simplifyGeometry } from './geometry';
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
@@ -132,6 +133,44 @@ async function applyZombieTextureOverrides(
     }
   });
   await Promise.all(jobs);
+}
+
+/**
+ * Budget de simplification des props scannés : fraction de triangles
+ * conservée. Les scans Poly Haven sont très denses (barrière béton :
+ * 61k tris, jerrycan : 20k) pour des objets de 1-2 m ; la simplification
+ * meshoptimizer préserve UV/normales et le détail de surface reste porté
+ * par les normal maps. Barrel_01 (2,7k tris) est déjà léger : inchangé.
+ */
+const PROP_SIMPLIFY: Record<string, number> = {
+  concrete_road_barrier: 0.1,
+  metal_jerrycan: 0.15,
+  plastic_crate_01: 0.15,
+  old_military_crate: 0.18,
+  wooden_crate_01: 0.5,
+  ammo_box: 0.5,
+};
+
+/**
+ * Optimise un prop scanné au chargement (sans toucher aux fichiers de
+ * public/assets) : fusion des primitives par matériau (moins de draw
+ * calls) puis simplification de la géométrie (moins de triangles).
+ * Retourne un groupe d'un mesh par matériau, utilisable comme avant
+ * (clone, traverse) par le niveau et les pickups.
+ */
+async function optimizePropModel(model: THREE.Group, key: string): Promise<THREE.Group> {
+  const parts = mergeModelByMaterial(model);
+  const keep = PROP_SIMPLIFY[key] ?? 1;
+  const optimized = new THREE.Group();
+  optimized.name = model.name;
+  for (const part of parts) {
+    const geometry = await simplifyGeometry(part.geometry, keep);
+    if (geometry !== part.geometry) part.geometry.dispose();
+    const mesh = new THREE.Mesh(geometry, part.material);
+    mesh.name = `${key}_fusionne`;
+    optimized.add(mesh);
+  }
+  return optimized;
 }
 
 /** Ombres + anisotropie sur tous les meshes d'un modèle. */
@@ -277,7 +316,7 @@ export async function loadAssets(onProgress?: (ratio: number) => void): Promise<
 
   const modelJobs = MODEL_IDS.map(async (id) => {
     const gltf = await gltfLoader.loadAsync(`/assets/models/${id}/${id}_1k.gltf`);
-    const model = gltf.scene;
+    const model = await optimizePropModel(gltf.scene, id);
     prepareModel(model);
     models[id] = model;
   });

@@ -1,12 +1,24 @@
 import * as THREE from 'three/webgpu';
 import { GameAssets, pbrMaterial } from './assets';
-import { boxUV, ensureUV1 } from './geometry';
+import { boxUV, ensureUV1, mergeModelByMaterial } from './geometry';
 import { ColliderGrid } from './ColliderGrid';
 
 interface AddBoxOptions {
   collide?: boolean;
   shootable?: boolean;
   shadow?: boolean;
+}
+
+/** Prototype de prop prêt pour l'instanciation (voir propPrototype). */
+interface PropPrototype {
+  /** Parties rendues (fusionnées par matériau), en espace racine. */
+  parts: { geometry: THREE.BufferGeometry; material: THREE.Material | THREE.Material[] }[];
+  /** AABB + matrice locale de chaque mesh : même calcul de collider que
+   *  l'ancien clonage (Box3.setFromObject), appliqué à la géométrie
+   *  simplifiée (écarts d'AABB mesurés ≤ 3 mm). */
+  children: { box: THREE.Box3; local: THREE.Matrix4 }[];
+  /** Plus grande dimension du prototype à l'échelle 1 (normalisation). */
+  maxDim: number;
 }
 
 export interface LevelPoint {
@@ -26,8 +38,8 @@ export interface LevelBounds {
  * Niveau jouable : arène industrielle. L'architecture (murs, sol,
  * plateforme, piliers) utilise des boxes avec matériaux PBR scannés ;
  * les props (caisses, fûts, barrières, jerrycans) sont de vrais modèles
- * glTF scannés (Poly Haven CC0), clonés, normalisés à l'échelle et
- * dotés de colliders AABB.
+ * glTF scannés (Poly Haven CC0), normalisés à l'échelle, **instanciés**
+ * (un InstancedMesh par modèle) et dotés de colliders AABB.
  *
  * Éclairé par un HDRI réel (scene.environment) + un soleil à ombres
  * douces. Expose les colliders (Box3) pour le joueur et les meshes
@@ -55,6 +67,10 @@ export class Level {
 
   private readonly floorMat: THREE.MeshStandardMaterial;
   private readonly wallMat: THREE.MeshStandardMaterial;
+  /** Prototypes de props préparés pour l'instanciation (cache par clé). */
+  private readonly propProtos = new Map<string, PropPrototype | null>();
+  /** Matrices monde des props placés, en attente de flushProps(). */
+  private readonly propPlacements = new Map<string, THREE.Matrix4[]>();
 
   /** Identifiant stable utilisé par le sélecteur de map et les tests. */
   get mapId(): string {
@@ -155,9 +171,54 @@ export class Level {
   }
 
   /**
-   * Place un clone d'un modèle scanné : normalisé pour que sa plus grande
-   * dimension fasse `targetSize` mètres, base posée à `y`, centré en
-   * (x, z), avec collider AABB et meshes shootables.
+   * Prototype de prop pour l'instanciation : géométries fusionnées par
+   * matériau (espace racine) + AABB/locales des meshes enfants. Les racines
+   * des scans Poly Haven sont à TRS identité (vérifié) : l'espace racine
+   * coïncide avec celui dans lequel Box3.setFromObject() mesurait
+   * l'ancien clone — même méthode de calcul des colliders, sur la
+   * géométrie simplifiée (écarts d'AABB mesurés ≤ 3 mm, grilles de
+   * navigation inchangées).
+   */
+  private propPrototype(key: string): PropPrototype | null {
+    const cached = this.propProtos.get(key);
+    if (cached !== undefined) return cached;
+    const proto = this.assets.models[key];
+    if (!proto) {
+      this.propProtos.set(key, null);
+      return null;
+    }
+    proto.updateMatrixWorld(true);
+    const invRoot = new THREE.Matrix4().copy(proto.matrixWorld).invert();
+    const children: { box: THREE.Box3; local: THREE.Matrix4 }[] = [];
+    proto.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+      children.push({
+        box: mesh.geometry.boundingBox!.clone(),
+        local: new THREE.Matrix4().multiplyMatrices(invRoot, mesh.matrixWorld),
+      });
+    });
+    // Même mesure que l'ancien placeModel sur le clone frais.
+    const box0 = new THREE.Box3().setFromObject(proto);
+    const size = box0.getSize(new THREE.Vector3());
+    const prototype: PropPrototype = {
+      parts: mergeModelByMaterial(proto),
+      children,
+      maxDim: Math.max(size.x, size.y, size.z) || 1,
+    };
+    this.propProtos.set(key, prototype);
+    return prototype;
+  }
+
+  /**
+   * Place un prop scanné : normalisé pour que sa plus grande dimension
+   * fasse `targetSize` mètres, base posée à `y`, centré en (x, z), avec
+   * collider AABB. Les props ne sont plus clonés : les matrices sont
+   * empirées puis rendues en InstancedMesh (flushProps) — un draw call
+   * par modèle au lieu d'un par mesh cloné. Le calcul de matrices et de
+   * colliders est celui de l'ancien clonage (mêmes Box3, mêmes unions),
+   * appliqué à la géométrie simplifiée.
    */
   private placeModel(
     key: string,
@@ -167,34 +228,72 @@ export class Level {
     y = 0,
     rotY = 0,
   ): void {
-    const proto = this.assets.models[key];
+    const proto = this.propPrototype(key);
     if (!proto) {
       console.warn(`[Level] Modèle inconnu : ${key}`);
       return;
     }
+    const s = targetSize / proto.maxDim;
+    const quat = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, rotY, 0));
+    const scale = new THREE.Vector3(s, s, s);
+    const tmp = new THREE.Matrix4();
 
-    const model = proto.clone(true);
-
-    // Normalisation d'échelle sur la plus grande dimension
-    const box = new THREE.Box3().setFromObject(model);
-    const size = box.getSize(new THREE.Vector3());
-    const maxDim = Math.max(size.x, size.y, size.z) || 1;
-    model.scale.setScalar(targetSize / maxDim);
-    model.rotation.y = rotY;
-    model.updateMatrixWorld(true);
-
-    // Centrage en (x, z) et pose de la base à y
-    const scaled = new THREE.Box3().setFromObject(model);
+    // Étape 1 de l'ancien calcul : échelle + rotation, position à
+    // l'origine, puis AABB « scaled » qui sert au centrage.
+    const rotScale = new THREE.Matrix4().compose(new THREE.Vector3(), quat, scale);
+    const scaled = new THREE.Box3();
+    for (const child of proto.children) {
+      tmp.multiplyMatrices(rotScale, child.local);
+      scaled.union(child.box.clone().applyMatrix4(tmp));
+    }
     const center = scaled.getCenter(new THREE.Vector3());
-    model.position.set(x - center.x, y - scaled.min.y, z - center.z);
-    model.updateMatrixWorld(true);
 
-    model.traverse((obj) => {
-      if ((obj as THREE.Mesh).isMesh) this.shootables.push(obj);
-    });
+    // Étape 2 : position finale, puis collider (union des AABB enfants
+    // transformés — le même calcul que Box3.setFromObject sur le clone).
+    const matrix = new THREE.Matrix4().compose(
+      new THREE.Vector3(x - center.x, y - scaled.min.y, z - center.z),
+      quat,
+      scale,
+    );
+    const collider = new THREE.Box3();
+    for (const child of proto.children) {
+      tmp.multiplyMatrices(matrix, child.local);
+      collider.union(child.box.clone().applyMatrix4(tmp));
+    }
+    this.colliders.push(collider);
 
-    this.group.add(model);
-    this.colliders.push(new THREE.Box3().setFromObject(model));
+    let placements = this.propPlacements.get(key);
+    if (!placements) {
+      placements = [];
+      this.propPlacements.set(key, placements);
+    }
+    placements.push(matrix);
+  }
+
+  /**
+   * Construit un InstancedMesh par modèle (et par partie fusionnée) à
+   * partir des placements empirés par placeModel. Appelé en fin de
+   * construction de l'arène. Les InstancedMesh sont shootables : le
+   * raycast des tirs les teste nativement (via instanceId).
+   */
+  private flushProps(): void {
+    for (const [key, matrices] of this.propPlacements) {
+      const proto = this.propPrototype(key);
+      if (!proto) continue;
+      for (const part of proto.parts) {
+        const mesh = new THREE.InstancedMesh(part.geometry, part.material, matrices.length);
+        matrices.forEach((matrix, i) => mesh.setMatrixAt(i, matrix));
+        mesh.instanceMatrix.needsUpdate = true;
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        mesh.name = `prop-${key}`;
+        // Frustum culling sur l'ensemble des instances (et raycast).
+        mesh.computeBoundingSphere();
+        this.group.add(mesh);
+        this.shootables.push(mesh);
+      }
+    }
+    this.propPlacements.clear();
   }
 
   private buildGround(): void {
@@ -261,6 +360,9 @@ export class Level {
     ] as [number, number][]) {
       this.addBox(1, 5, 1, px, 0, pz, this.wallMat);
     }
+
+    // Props empirés pendant le build → un InstancedMesh par modèle.
+    this.flushProps();
   }
 
   private buildLights(scene: THREE.Scene): void {

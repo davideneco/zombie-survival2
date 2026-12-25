@@ -327,6 +327,37 @@ le joueur bouge de plus de 1,5 m. Les portes et passages restent donc franchissa
 pour les zombies comme pour le joueur. Tests : `node tests/nav.cjs` (et avec
 `"?map=romaniargues"`).
 
+## Performance de rendu (phase 4)
+
+Le coût de rendu se mesure en **draw calls / triangles de `renderer.info`** (le FPS
+headless logiciel n'a pas de valeur). Une frame = 3 passages de scène (pre-passe MRT
+des normales/vélocité pour GTAO+TRAA, passe scène, passe d'ombres) : le total
+`renderer.info` vaut donc ~3× les triangles de la scène.
+
+Optimisations appliquées (sans toucher à `public/assets/`) :
+
+- **Props scannés optimisés au chargement** (`src/world/assets.ts`) : fusion des
+  primitives par matériau (`mergeModelByMaterial`) puis simplification meshoptimizer
+  (`simplifyGeometry`, UV/normales dans la métrique d'erreur) avec un budget par
+  modèle (`PROP_SIMPLIFY`). Ex. barrière béton : 60 928 → ~6 100 tris. Plancher
+  topologique mesuré sur `plastic_crate_01` : ~10 300 tris (scan en îlots
+  déconnectés), atteint.
+- **Props de l'arène instanciés** (`src/world/Level.ts`) : un `InstancedMesh` par
+  modèle au lieu d'un clone par placement (77 meshes → 7). Même calcul de
+  matrices/colliders que l'ancien clonage, appliqué à la géométrie simplifiée
+  (écarts d'AABB ≤ 3 mm ; grilles de navigation inchangées, vérifié par les
+  tests). Le raycast des tirs gère `instanceId` (`src/weapon/Weapon.ts`) pour
+  orienter les decals d'impact.
+- **Murs des intérieurs** (`src/world/interiors.ts`) : la découpe en panneaux de
+  0,6 m ne sert plus qu'aux **colliders** (AABB des murs diagonaux) ; le rendu
+  utilise une boîte par tronçon. Façades : 53,5k → 16,6k tris sur Romaniargues.
+
+Mesures (menu, caméra fixe) : arène 429 → 217 draw calls, 1,35 M → 423k triangles ;
+Romaniargues 255 → 229 draw calls, 437k → 279k triangles. Restes à faire : drones
+(42 meshes × 3 passages ≈ 120 draw calls/frame — instancer rotors/yeux avec
+mapping `instanceId` → drone), LOD des zombies (24k tris × 3 passages chacun,
+10 vivants max en fin de vague), résolution du MNT (129² = 32,8k tris).
+
 ## Pistes d'évolution
 
 - Autres armes via le système data-driven (pistolet, shotgun, DMR…) —

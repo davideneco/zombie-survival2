@@ -63,6 +63,8 @@ export interface ShellOptions {
 
 // Panneaux courts : l'AABB d'un mur diagonal déborde d'autant moins dans
 // l'ouverture des portes (1,2 m bouchait le passage pour le joueur).
+// Ne concerne plus que les COLLIDERS : la géométrie rendue n'est plus
+// découpée (voir pushPanel), ce qui divise par ~3 les triangles des façades.
 const MAX_SEGMENT = 0.6;
 
 function signedArea(points: [number, number][]): number {
@@ -181,8 +183,16 @@ export function computeBuildingShell(building: FootprintBuilding, options: Shell
     collide = true,
   ) => {
     if (length <= 0.05 || panelHeight <= 0.02) return;
-    // Découpe en panneaux courts : les AABB des colliders suivent les murs
-    // diagonaux au lieu de les englober largement.
+    // Rendu : UNE boîte par tronçon (les panneaux d'un tronçon sont
+    // colinéaires, les fusionner ne change pas le rendu). La découpe en
+    // panneaux courts ne sert qu'aux colliders : leurs AABB suivent les
+    // murs diagonaux au lieu de les englober largement. Colliders
+    // strictement inchangés (mêmes wallPanel, même ordre).
+    const geometry = new THREE.BoxGeometry(length, panelHeight, thickness);
+    geometry.rotateY(angle);
+    geometry.translate(cx, bottomY + panelHeight / 2, cz);
+    result.geometries[material].push(geometry);
+    if (!collide) return;
     const count = Math.max(1, Math.ceil(length / MAX_SEGMENT));
     const segmentLength = length / count;
     const dirX = Math.cos(angle);
@@ -192,8 +202,8 @@ export function computeBuildingShell(building: FootprintBuilding, options: Shell
       const px = cx + dirX * offset;
       const pz = cz + dirZ * offset;
       const panel = wallPanel(px, pz, segmentLength * 1.02, panelHeight, bottomY, thickness, angle);
-      result.geometries[material].push(panel.geometry);
-      if (collide) result.colliders.push(panel.collider);
+      result.colliders.push(panel.collider);
+      panel.geometry.dispose(); // seule l'AABB sert : la géométrie panneau est jetée
     }
   };
 

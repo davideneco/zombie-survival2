@@ -334,7 +334,18 @@ export class Weapon {
           const destroyed = this.targets.hit(drone, c.damage);
           this.hud.hitmarker(destroyed);
         } else if (hit.face) {
-          const normal = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
+          // Normale monde de la face touchée. Sur un InstancedMesh (props de
+          // l'arène), face.normal est en espace géométrique : il faut composer
+          // avec la matrice de l'instance (hit.instanceId), pas seulement
+          // matrixWorld de l'objet, sinon le decal d'impact est mal orienté.
+          let worldMatrix = hit.object.matrixWorld;
+          const instanced = hit.object as THREE.InstancedMesh;
+          if (instanced.isInstancedMesh && hit.instanceId !== undefined) {
+            const instanceMatrix = new THREE.Matrix4();
+            instanced.getMatrixAt(hit.instanceId, instanceMatrix);
+            worldMatrix = new THREE.Matrix4().multiplyMatrices(hit.object.matrixWorld, instanceMatrix);
+          }
+          const normal = hit.face.normal.clone().transformDirection(worldMatrix);
           this.effects.impact(hit.point, normal);
           this.audio.impact();
         }
