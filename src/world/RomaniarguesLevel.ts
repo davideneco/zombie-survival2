@@ -145,7 +145,7 @@ export class RomaniarguesLevel extends Level {
       maxZ: data.terrain.maxZ,
     };
     this.wallMaterial = pbrMaterial(assets.wall, {
-      color: 0xc9bda6,
+      color: 0xdccfb6,
       normalScale: 0.65,
       aoIntensity: 0.75,
     });
@@ -177,7 +177,7 @@ export class RomaniarguesLevel extends Level {
       side: THREE.DoubleSide,
     });
 
-    this.interiorMaterial = new THREE.MeshStandardMaterial({ color: 0xb3aa99, roughness: 0.95, metalness: 0, side: THREE.DoubleSide });
+    this.interiorMaterial = new THREE.MeshStandardMaterial({ color: 0xd2cabb, roughness: 0.95, metalness: 0, side: THREE.DoubleSide });
     this.floorMaterial = new THREE.MeshStandardMaterial({ color: 0x6d5a41, roughness: 0.88, metalness: 0.02, side: THREE.DoubleSide });
     this.frameMaterial = new THREE.MeshStandardMaterial({ color: 0x4a4238, roughness: 0.8, metalness: 0.1 });
     this.furnitureMaterial = new THREE.MeshStandardMaterial({ color: 0x7d5f3f, roughness: 0.85, metalness: 0.03 });

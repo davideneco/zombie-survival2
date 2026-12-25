@@ -388,6 +388,20 @@ export function computeBuildingShell(building: FootprintBuilding, options: Shell
     }
   });
 
+  // --- Lampes de plafond émissives (pas de PointLight : coût nul par frame) ---
+  const ceilingLamps: { x: number; z: number }[] = [
+    { x: points.reduce((sum, p) => sum + p[0], 0) / points.length, z: points.reduce((sum, p) => sum + p[1], 0) / points.length },
+  ];
+  if (result.interiorPoints.length > 2) {
+    const first = result.interiorPoints[0];
+    const last = result.interiorPoints[result.interiorPoints.length - 1];
+    ceilingLamps.push({ x: first.x, z: first.z }, { x: last.x, z: last.z });
+  }
+  for (const lamp of ceilingLamps) {
+    if (!pointInPolygon(lamp.x, lamp.z, points)) continue;
+    pushBox('lamp', 0.7, 0.06, 0.7, lamp.x, wallTop - 0.14, lamp.z, 0, false);
+  }
+
   // --- Lampadaire à chaque porte (poteau + tête émissive) ---
   for (const door of result.doors) {
     const dx = door.x - building.x;
