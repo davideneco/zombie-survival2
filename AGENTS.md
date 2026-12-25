@@ -29,8 +29,10 @@ Dossier : `D:\AI\Jeux FPS realiste`. **Répondre à l'utilisateur en français.*
 
 - Dev : `npm run dev -- --port 5173 --strictPort` → http://localhost:5173
 - Build : `npm run build` (tsc strict + vite build)
-- Tests headless : `node .cache/verify_*.cjs` (Puppeteer-core + Chrome,
-  flags `--use-angle=swiftshader --enable-unsafe-webgpu`).
+- Tests headless : `node tests/smoke.cjs`, harnais `tests/harness.cjs`
+  (Puppeteer-core + Chrome, voir `tests/LISEZMOI.md`). Sur ce poste le rendu
+  headless est **logiciel** (~3 fps) et WebGPU n'y fonctionne pas : forcer
+  `?renderer=webgl`, piloter `getDebugState()`, ne pas mesurer le FPS.
   Le rendu software tourne à ~1 fps : **piloter les tests sur
   `window.__game.getDebugState()`, jamais sur le temps réel.**
   APIs de debug : `debugTeleport`, `debugAimAt`, `debugFireOnce`,
@@ -103,7 +105,7 @@ Dossier : `D:\AI\Jeux FPS realiste`. **Répondre à l'utilisateur en français.*
   Co-Authored-By.
 - `README.md` documente architecture, pièges rencontrés et crédits assets —
   **le mettre à jour à chaque changement notable** (crédits CC-BY obligatoires).
-- Ne pas casser les tests existants (`.cache/verify_*.cjs`) ; ajouter des
+- Ne pas casser les tests existants (`tests/*.cjs`) ; ajouter des
   assertions pour chaque nouveau comportement.
 - **Ne pas lancer/relancer automatiquement le serveur dev/preview en fin de
   tâche** (consigne utilisateur). Pour les tests navigateur, utiliser un serveur

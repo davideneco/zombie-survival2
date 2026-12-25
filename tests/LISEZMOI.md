@@ -1,0 +1,33 @@
+# Tests headless
+
+Harnais Puppeteer-core + Chrome pour tester le jeu sans souris ni clavier réels.
+
+```bash
+npm run dev -- --port 5173 --strictPort   # une instance pour toute la campagne
+node tests/smoke.cjs                      # les deux maps démarrent, sans erreur console
+node tests/diag.cjs "?map=romaniargues"   # captures + backend + erreurs pour des URLs données
+```
+
+- `tests/harness.cjs` : `openGame(query, options)` → `{ start, state, eval, renderInfo, fps, shot, hold, close, errors }`.
+  Force `?renderer=webgl` par défaut (`options.renderer === false` pour essayer WebGPU).
+- Captures dans `.cache/shots/` (dossier gitignoré, ne pas committer).
+- Le mode `noLock` s'active tout seul sous Puppeteer (`navigator.webdriver`) : la vraie souris n'est jamais capturée.
+
+## Ce que ce poste permet (sondes du 2026-12-25, Chrome headless sous Linux)
+
+- **WebGPU inutilisable en headless ici** : flags Vulkan → adaptateur nul ; SwiftShader →
+  « Instance dropped in popErrorScope » et écran noir. Le chemin WebGPU n'est donc **pas
+  vérifié** par ces tests ; à contrôler dans un vrai navigateur.
+- **WebGL2 matériel impossible en headless ici** : `--use-angle=vulkan`, `--use-gl=desktop`,
+  `--use-angle=gl` donnent tous `getContext('webgl2') === null`.
+- Seul rendu fiable : **SwiftShader** (logiciel), ~2-4 fps en 1024 × 576.
+
+Conséquences pour écrire un test :
+
+1. Piloter **`window.__game.getDebugState()`** et les `debug*` (`debugTeleport`, `debugAimAt`,
+   `debugFireOnce`, `debugSpawnZombie`, `debugKillAllZombies`, `debugFreezeZombies`,
+   `debugSetTimeScale`), jamais le temps réel ni le FPS.
+2. Le FPS mesuré ici n'a **aucune valeur** pour la performance réelle : utiliser les
+   draw calls / triangles de `renderInfo()` comme indicateurs, et faire mesurer le FPS
+   dans un vrai navigateur.
+3. Attendre des états (`waitForFunction` sur `getDebugState()`) plutôt que des durées fixes.

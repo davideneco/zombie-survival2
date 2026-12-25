@@ -271,25 +271,20 @@ public/assets/
 ## Vérification headless (Puppeteer)
 
 ```bash
-node .cache/verify.cjs         # 3 modes AO : erreurs console + screenshots
-node .cache/verify_weapon.cjs  # tir + reload piloté par reloadProgress
-                               # (chargeur qui tombe / remonte / culasse)
-node .cache/verify_collisions.cjs # collisions (mur, caisse, saut, chute,
-                               #   arène) + crosshair ADS, via getDebugState()
-                               #   et debugTeleport() — 24 assertions
-node .cache/verify_health.cjs  # santé joueur (dégâts, HUD, mort, rejouer)
-                               #   + assertions anti-capture de souris
-node .cache/verify_zombies.cjs # zombies : spawn, poursuite, attaque,
-                               #   mort sous les balles, score
-node .cache/verify_infected.cjs # asset infecté : config, 24 046 tris, PBR,
-                               #   11 clips, spawn -> Run + screenshot
-node .cache/verify_zones.cjs   # hitbox à zones : tête ×2,5 / torse ×1 /
-                               #   jambes ×0,75 (dégâts exacts vérifiés)
-node .cache/verify_waves.cjs   # phase 2 survival : vagues qui enchaînent,
-                               #   bonus de score, HUD, pickups munitions/soins
-node .cache/verify_romaniargues.cjs # map 800 m : OSM/IGN, raycast du MNT,
-                               #   spawn, relief, limites et préservation arène
+node tests/smoke.cjs           # les deux maps : démarrage, état, erreurs console, captures
+node tests/diag.cjs "?map=romaniargues&ao=off"   # diagnostic libre (URLs en arguments)
 ```
+
+Harnais et conventions dans [`tests/LISEZMOI.md`](tests/LISEZMOI.md). Les anciens scripts
+`.cache/verify_*.cjs` n'étaient pas versionnés (dossier gitignoré) : ils sont remplacés par
+`tests/`, à compléter au fil des phases. `?renderer=webgl` force le repli WebGL2.
+
+Tests à reconstituer au fil des phases (ils existaient dans `.cache/`, non versionné) :
+`weapon` (tir et reload animés), `collisions`, `health` (dégâts, mort, rejouer), `zombies`
+(spawn, poursuite, attaque, mort), `infected` (asset, 24 046 tris, 11 clips), `zones`
+(hitbox tête ×2,5 / torse ×1 / jambes ×0,75), `waves` (vagues, bonus, pickups) et
+`romaniargues` (MNT, spawn, relief, limites).
+
 
 > **Tests et temps de jeu** : le rendu software headless tourne à ~1 fps.
 > `Game.debugSetTimeScale(n)` accélère le temps de jeu pour les tests

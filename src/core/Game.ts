@@ -72,11 +72,15 @@ export class Game {
   ): Promise<Game> {
     const mapId = options.mapId ?? 'arena';
     const mapData = mapId === 'romaniargues' ? await loadRomaniarguesData() : null;
+    // ?renderer=webgl force le repli WebGL2 (tests headless, GPU WebGPU
+    // défaillant) ; par défaut WebGPU est tenté puis WebGL2 en secours.
+    const forceWebGL = new URLSearchParams(window.location.search).get('renderer') === 'webgl';
     const renderer = new THREE.WebGPURenderer({
       canvas,
       // pas d'antialias ici : le sample count du renderer est hérité par
       // les PassNode (conflit avec le TRAA) — l'AA est assuré par le TRAA
       powerPreference: 'high-performance',
+      forceWebGL,
     });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
     renderer.setSize(window.innerWidth, window.innerHeight);
