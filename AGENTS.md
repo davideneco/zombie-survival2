@@ -87,8 +87,12 @@ Dossier : `D:\AI\Jeux FPS realiste`. **Répondre à l'utilisateur en français.*
   du Walker, ancien asset conservé. GLB validé dans le jeu : 24 046 tris,
   11 clips, PBR 1K, spawn/poursuite/attaque/mort, hitbox et vagues.
   Tests `verify_infected`, `verify_zombies`, `verify_zones`, `verify_waves` PASS.
-- ⬜ Phase 3 : IA & navigation (pathfinding grille A*/navmesh, audio
-  positionnel) — **prochaine étape**.
+- ✅ Phase 3 : IA & navigation — `src/game/NavGrid.ts` (grille construite depuis
+  les colliders, A* 8 directions sans coupe de coin, lissage par ligne de vue,
+  `hasLineOfSight`) + poursuite pilotée dans `ZombieManager.steering()`
+  (direct si ligne de vue, sinon waypoints recalculés toutes les 0,7-1,3 s).
+  Tests `node tests/nav.cjs` et `node tests/nav.cjs "?map=romaniargues"` (11/11).
+  Reste de la phase 3 : audio positionnel (audio gelé par l'utilisateur).
 - ⬜ Phase 4 : horde & perf (LOD selon le modèle : 24k tris pour infected,
   ~83k pour Walker ; pistes InstancedMesh2/threeSBML).
 - ⬜ Phase 5 : arsenal (2ᵉ arme, switch, mêlée).

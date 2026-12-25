@@ -5,6 +5,7 @@ import { Level } from '../world/Level';
 import { Player } from '../player/Player';
 import { ZombieConfig, HitZone, HitZoneName, waveParams, WaveParams } from './ZombieConfig';
 import { Effects } from '../weapon/Effects';
+import { NavGrid, NavPoint } from './NavGrid';
 
 type ZombieState = 'spawning' | 'chase' | 'attack' | 'stagger' | 'dead';
 
@@ -39,6 +40,16 @@ interface Zombie {
   /** Vitesse propre (config × multiplicateur de vague). */
   speed: number;
   config: ZombieConfig;
+  /** Phase 3 : chemin A* courant et index du waypoint suivi. */
+  path: NavPoint[] | null;
+  pathIndex: number;
+  /** Recalcul du chemin (secondes) et dernière cible connue. */
+  repathTimer: number;
+  goalX: number;
+  goalZ: number;
+  /** Ligne de vue mise en cache (échantillonnage grille coûteux). */
+  losTimer: number;
+  losCached: boolean;
 }
 
 export interface ZombieCallbacks {
@@ -49,6 +60,7 @@ export interface ZombieCallbacks {
 }
 
 const TMP_DIR = new THREE.Vector3();
+const TMP_STEER = new THREE.Vector3();
 
 /**
  * Gestionnaire de zombies (survival) : spawn, IA de poursuite simple,
@@ -64,6 +76,8 @@ const TMP_DIR = new THREE.Vector3();
 export class ZombieManager {
   readonly group = new THREE.Group();
   readonly zombies: Zombie[] = [];
+  /** Grille de navigation du niveau (A*, ligne de vue) — phase 3. */
+  readonly nav: NavGrid;
 
   /** État de la vague courante (spawn piloté par vagues, phase 2). */
   private wave = 0;
@@ -103,6 +117,7 @@ export class ZombieManager {
           : new THREE.CapsuleGeometry(def.radius * h, (def.length ?? 0) * h, 4, 8);
     }
     scene.add(this.group);
+    this.nav = NavGrid.build(level, { agentRadius: config.radius * 0.9 });
   }
 
   /** Fait apparaître un zombie à (x, z). Retourne son index.
@@ -184,6 +199,13 @@ export class ZombieManager {
       knockback: new THREE.Vector2(),
       speed: this.config.speed * this.params.speedMul,
       config: this.config,
+      path: null,
+      pathIndex: 0,
+      repathTimer: 0,
+      goalX: x,
+      goalZ: z,
+      losTimer: 0,
+      losCached: false,
     };
     this.zombies.push(zombie);
     if (countInWave) this.spawnedInWave++;
@@ -408,11 +430,11 @@ export class ZombieManager {
         continue;
       }
 
-      if (dist > 0.001) {
-        TMP_DIR.normalize();
-        p.x += TMP_DIR.x * z.speed * dt;
-        p.z += TMP_DIR.z * z.speed * dt;
-        this.faceDir(z, TMP_DIR.x, TMP_DIR.z);
+      const steer = this.steering(z, player, dist, dt);
+      if (steer) {
+        p.x += steer.x * z.speed * dt;
+        p.z += steer.z * z.speed * dt;
+        this.faceDir(z, steer.x, steer.z);
         // Penchement avant proportionnel à la vitesse (plus de poids)
         if (z.model) z.model.rotation.x = Math.min(z.speed * 0.04, 0.15);
       }
@@ -445,6 +467,62 @@ export class ZombieManager {
     for (const z of this.zombies) {
       if (z.state !== 'dead' && z.state !== 'spawning') this.syncGround(z);
     }
+  }
+
+  /**
+   * Phase 3 — direction normalisée à suivre pour atteindre le joueur.
+   *
+   * - Ligne de vue libre (mise en cache 0,2 s) : poursuite directe, comme avant.
+   * - Sinon : chemin A* sur la grille du niveau, recalculé toutes les
+   *   0,7-1,3 s ou quand le joueur a bougé de plus de 1,5 m. Le zombie suit
+   *   le waypoint courant et passe au suivant à moins de 0,6 m.
+   * - Aucun chemin trouvé : repli sur la direction directe (comportement
+   *   historique) pour ne jamais figer un zombie.
+   */
+  private steering(z: Zombie, player: Player, dist: number, dt: number): THREE.Vector3 | null {
+    const p = z.root.position;
+    const tx = player.position.x;
+    const tz = player.position.z;
+
+    z.losTimer -= dt;
+    if (z.losTimer <= 0) {
+      z.losTimer = 0.2 + Math.random() * 0.1;
+      z.losCached = dist < 45 && this.nav.hasLineOfSight(p.x, p.z, tx, tz);
+    }
+
+    TMP_STEER.set(tx - p.x, 0, tz - p.z);
+    if (TMP_STEER.lengthSq() < 1e-6) return null;
+
+    if (z.losCached) {
+      z.path = null;
+      return TMP_STEER.normalize();
+    }
+
+    z.repathTimer -= dt;
+    const goalMoved = Math.hypot(tx - z.goalX, tz - z.goalZ) > 1.5;
+    if (!z.path || z.repathTimer <= 0 || goalMoved) {
+      z.path = this.nav.findPath(p.x, p.z, tx, tz);
+      z.pathIndex = 0;
+      z.goalX = tx;
+      z.goalZ = tz;
+      z.repathTimer = 0.7 + Math.random() * 0.6;
+    }
+
+    if (z.path && z.path.length > 0) {
+      // Avance dans le chemin tant que le waypoint est atteint
+      while (z.pathIndex < z.path.length) {
+        const wp = z.path[z.pathIndex];
+        if (Math.hypot(wp.x - p.x, wp.z - p.z) > 0.6) break;
+        z.pathIndex += 1;
+      }
+      if (z.pathIndex < z.path.length) {
+        const wp = z.path[z.pathIndex];
+        TMP_STEER.set(wp.x - p.x, 0, wp.z - p.z);
+        if (TMP_STEER.lengthSq() > 1e-6) return TMP_STEER.normalize();
+      }
+    }
+    // Repli : direction directe (évite tout zombie immobile)
+    return TMP_STEER.normalize();
   }
 
   /** Replace un zombie vivant sur le triangle de terrain sous sa position. */
@@ -613,6 +691,7 @@ export class ZombieManager {
   getDebugState(player?: Player): Record<string, unknown> {
     return {
       count: this.zombies.length,
+      nav: this.nav.stats,
       wave: this.wave,
       waveActive: this.waveActive,
       waveTotal: this.waveTotal,
@@ -625,6 +704,9 @@ export class ZombieManager {
         y: +z.root.position.y.toFixed(2),
         z: +z.root.position.z.toFixed(2),
         groundY: +z.groundY.toFixed(2),
+        path: z.path ? z.path.length : 0,
+        waypoint: z.pathIndex,
+        los: z.losCached,
         dist: player
           ? +Math.hypot(
               z.root.position.x - player.position.x,

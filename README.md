@@ -316,6 +316,17 @@ Tests à reconstituer au fil des phases (ils existaient dans `.cache/`, non vers
 - Relief Romaniargues : **IGN — RGE ALTI®**, via la Géoplateforme,
   **Licence Ouverte 2.0**
 
+## Navigation des zombies (phase 3)
+
+`src/game/NavGrid.ts` construit une grille 2D depuis les colliders du niveau
+(cellules bloquées = obstacles qui gênent un corps entre 0,45 m et 1,8 m au-dessus
+du sol, gonflées du rayon du zombie). `ZombieManager.steering()` suit le joueur en
+ligne droite quand la ligne de vue est libre, sinon un chemin **A\*** (8 directions,
+sans coupe de coin) lissé par ligne de vue, recalculé toutes les 0,7-1,3 s ou quand
+le joueur bouge de plus de 1,5 m. Les portes et passages restent donc franchissables
+pour les zombies comme pour le joueur. Tests : `node tests/nav.cjs` (et avec
+`"?map=romaniargues"`).
+
 ## Pistes d'évolution
 
 - Autres armes via le système data-driven (pistolet, shotgun, DMR…) —
