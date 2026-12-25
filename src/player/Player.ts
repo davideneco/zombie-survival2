@@ -66,6 +66,9 @@ export class Player {
   private readonly gravity = 20;
   private bobPhase = 0;
   private bobAmount = 0;
+  /** Tampons réutilisés pour les candidats de la broadphase (pas d'allocation par frame). */
+  private readonly nearbyAxis: number[] = [];
+  private readonly nearbyGround: number[] = [];
 
   constructor(
     private readonly camera: THREE.PerspectiveCamera,
@@ -221,8 +224,8 @@ export class Player {
    * (vérification sur la position précédente). Sans cela, un simple contact
    * latéral avec un mur détecterait une "collision" sur les axes z et y et
    * téléporterait le joueur à l'extrémité du mur, à son sommet (6 m) ou
-   * sous le sol. Tous les colliders sont testés (pas de break) : le snap le
-   * plus restrictif l'emporte.
+   * sous le sol. Tous les colliders candidats sont testés (pas de break) :
+   * le snap le plus restrictif l'emporte.
    */
   private stepAxis(axis: 'x' | 'y' | 'z', amount: number): void {
     const prev = this.position[axis];
@@ -237,7 +240,25 @@ export class Player {
       }
     }
 
-    for (const c of this.level.colliders) {
+    // Broadphase (phase 4) : seuls les colliders proches sont testés.
+    // Pendant la boucle, seule la coordonnée de l'axe bouge et les
+    // vérifications sur la position précédente bornent chaque snap entre
+    // prev et prev + amount (à SKIN près) : la région interrogée couvre
+    // toutes les positions atteignables. Le tri par index conserve l'ordre
+    // de parcours d'origine — résultats strictement inchangés.
+    const grid = this.level.colliderGrid;
+    const candidates = this.nearbyAxis;
+    candidates.length = 0;
+    const p = this.position;
+    const margin = this.radius + SKIN + 0.02;
+    const minX = (axis === 'x' ? Math.min(prev, p.x) : p.x) - margin;
+    const maxX = (axis === 'x' ? Math.max(prev, p.x) : p.x) + margin;
+    const minZ = (axis === 'z' ? Math.min(prev, p.z) : p.z) - margin;
+    const maxZ = (axis === 'z' ? Math.max(prev, p.z) : p.z) + margin;
+    grid.query(minX, minZ, maxX, maxZ, grid.newStamp(), candidates);
+    candidates.sort((a, b) => a - b);
+    for (const index of candidates) {
+      const c = this.level.colliders[index];
       if (!this.overlaps(c)) continue;
 
       if (axis === 'y') {
@@ -291,7 +312,16 @@ export class Player {
     const p = this.position;
     // L’arène renvoie 0 ; Romaniargues renvoie le MNT triangulé sous l’emprise.
     let best: number | null = this.terrainHeight(p.x, p.z);
-    for (const c of this.level.colliders) {
+    // Broadphase : la position ne bouge pas pendant la boucle, une requête
+    // autour de l'emprise suffit (marge de sécurité 2 cm). L'ordre des
+    // candidats n'importe pas ici : on garde le dessus le plus haut.
+    const grid = this.level.colliderGrid;
+    const candidates = this.nearbyGround;
+    candidates.length = 0;
+    const margin = this.radius + 0.02;
+    grid.query(p.x - margin, p.z - margin, p.x + margin, p.z + margin, grid.newStamp(), candidates);
+    for (const index of candidates) {
+      const c = this.level.colliders[index];
       if (p.x + this.radius <= c.min.x || p.x - this.radius >= c.max.x) continue;
       if (p.z + this.radius <= c.min.z || p.z - this.radius >= c.max.z) continue;
       if (c.max.y > p.y + SKIN) continue; // surface au-dessus des pieds

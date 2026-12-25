@@ -95,6 +95,9 @@ export class ZombieManager {
 
   private readonly proto: THREE.Group | null;
   private readonly clips: THREE.AnimationClip[];
+  /** Tampons réutilisés pour les candidats de la broadphase (pas d'allocation par frame). */
+  private readonly nearbyZombie: number[] = [];
+  private readonly nearbyZombieMore: number[] = [];
   /** Géométries de hitbox par zone (partagées entre zombies). */
   private readonly zoneGeos: Record<HitZoneName, THREE.BufferGeometry>;
   private readonly hitMaterial = new THREE.MeshBasicMaterial({ visible: false });
@@ -580,7 +583,38 @@ export class ZombieManager {
   private resolveCollisions(z: Zombie): void {
     const p = z.root.position;
     const r = z.config.radius;
-    for (const c of this.level.colliders) {
+    const grid = this.level.colliderGrid;
+    const colliders = this.level.colliders;
+    const stamp = grid.newStamp();
+    const candidates = this.nearbyZombie;
+    candidates.length = 0;
+    // Broadphase (phase 4) : requête large autour du zombie. Contrairement à
+    // Player.stepAxis, un push-out déplace le zombie PENDANT la boucle : s'il
+    // s'éloigne de la zone interrogée, on réinterroge autour de sa position
+    // (même marqueur = pas de doublon) et on fusionne les nouveaux indices
+    // dans la file triée. Les indices déjà atteints ne sont pas retestés,
+    // comme dans le parcours complet d'origine : résultats inchangés.
+    const margin = grid.cellSize;
+    let qx = p.x;
+    let qz = p.z;
+    grid.query(qx - r - margin, qz - r - margin, qx + r + margin, qz + r + margin, stamp, candidates);
+    candidates.sort((a, b) => a - b);
+    for (let i = 0; i < candidates.length; i++) {
+      const index = candidates[i];
+      if (Math.abs(p.x - qx) > margin / 2 || Math.abs(p.z - qz) > margin / 2) {
+        qx = p.x;
+        qz = p.z;
+        const more = this.nearbyZombieMore;
+        more.length = 0;
+        grid.query(qx - r - margin, qz - r - margin, qx + r + margin, qz + r + margin, stamp, more);
+        const tail = candidates.splice(i + 1);
+        for (const idx of more) {
+          if (idx > index) tail.push(idx); // indices déjà atteints : pas de re-test
+        }
+        tail.sort((a, b) => a - b);
+        for (const idx of tail) candidates.push(idx);
+      }
+      const c = colliders[index];
       if (p.y >= c.max.y - 0.05) continue; // au-dessus du collider
       const cx = Math.max(c.min.x, Math.min(p.x, c.max.x));
       const cz = Math.max(c.min.z, Math.min(p.z, c.max.z));

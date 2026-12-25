@@ -1,6 +1,7 @@
 import * as THREE from 'three/webgpu';
 import { GameAssets, pbrMaterial } from './assets';
 import { boxUV, ensureUV1 } from './geometry';
+import { ColliderGrid } from './ColliderGrid';
 
 interface AddBoxOptions {
   collide?: boolean;
@@ -36,6 +37,21 @@ export class Level {
   readonly group = new THREE.Group();
   readonly colliders: THREE.Box3[] = [];
   readonly shootables: THREE.Object3D[] = [];
+  private colliderGridCache: ColliderGrid | null = null;
+
+  /**
+   * Broadphase spatiale des colliders (grille de cellules XZ, phase 4 perf).
+   * Construite à la première utilisation — le niveau est alors entièrement
+   * construit et ses colliders statiques — puis mise en cache. Ne pas
+   * ajouter de collider après le premier accès : la grille ne serait plus
+   * à jour (level.colliders reste la source de vérité).
+   */
+  get colliderGrid(): ColliderGrid {
+    if (!this.colliderGridCache) {
+      this.colliderGridCache = new ColliderGrid(this.colliders);
+    }
+    return this.colliderGridCache;
+  }
 
   private readonly floorMat: THREE.MeshStandardMaterial;
   private readonly wallMat: THREE.MeshStandardMaterial;
