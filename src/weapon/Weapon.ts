@@ -11,6 +11,7 @@ import { flashTexture } from '../world/textures';
 import { GameAssets } from '../world/assets';
 import { WeaponConfig } from './WeaponConfig';
 import { WeaponRig } from './WeaponRig';
+import { buildProceduralWeaponModel } from './ProceduralModels';
 
 const BASE_POS = new THREE.Vector3();
 const ZERO = new THREE.Vector3();
@@ -48,6 +49,10 @@ export class Weapon {
 
   private readonly hipPosition: THREE.Vector3;
   private readonly adsPosition: THREE.Vector3;
+  /** Rotation de base en hanche, fondue à zéro en ADS (défaut 0). */
+  private readonly hipRotation: THREE.Vector3;
+  /** Chute du chargeur au reload (mètres viewmodel) — configurable par arme. */
+  private readonly magDrop: number;
 
   constructor(
     private readonly config: WeaponConfig,
@@ -68,9 +73,16 @@ export class Weapon {
     this.reserve = Math.floor(config.reserveMax / 2);
     this.hipPosition = new THREE.Vector3(...config.hipPosition);
     this.adsPosition = new THREE.Vector3(...config.adsPosition);
+    this.hipRotation = new THREE.Vector3(...(config.hipRotation ?? [0, 0, 0]));
+    // 0,5 m = valeur historique du M4 ; la composante avant suit le même ratio.
+    this.magDrop = config.reloadMagDrop ?? 0.5;
 
-    // Modèle (ou placeholder box si absent) → rig normalisé
+    // Modèle (GLB, puis modèle procédural si la config le prévoit, sinon
+    // placeholder box) → rig normalisé
     let model = assets.models[config.modelKey];
+    if (!model && config.procedural) {
+      model = buildProceduralWeaponModel(config.procedural, assets.gunMetal);
+    }
     if (!model) {
       console.warn(`[Weapon] Modèle "${config.modelKey}" manquant — placeholder`);
       const g = new THREE.Group();
@@ -112,7 +124,30 @@ export class Weapon {
 
     this.group.position.copy(this.hipPosition);
     this.camera.add(this.group);
+    this.syncHud();
+  }
+
+  /** Identifiant data-driven de l'arme (config, tests, HUD). */
+  get id(): string {
+    return this.config.id;
+  }
+
+  /** Nom affiché dans le HUD. */
+  get displayName(): string {
+    return this.config.name;
+  }
+
+  /** True pendant le rechargement (état conservé par arme, voir Arsenal). */
+  get reloading(): boolean {
+    return this.reloadTimer > 0;
+  }
+
+  /** Resynchronise le HUD (nom + munitions + indicateur de reload) — appelé
+   *  à la construction et à chaque switch d'arme par l'Arsenal. */
+  syncHud(): void {
+    this.hud.setWeaponName(this.config.name);
     this.hud.setAmmo(this.ammo, this.reserve);
+    this.hud.setReloading(this.reloadTimer > 0);
   }
 
   update(dt: number, active: boolean): void {
@@ -192,9 +227,9 @@ export class Weapon {
       BASE_POS.z + this.recoil * 0.05,
     );
     this.group.rotation.set(
-      this.recoil * 0.1 - reloadDip * 0.5,
-      swayX * 2 + reloadDip * 0.15,
-      reloadDip * 0.3,
+      this.recoil * 0.1 - reloadDip * 0.5 + this.hipRotation.x * (1 - this.adsT),
+      swayX * 2 + reloadDip * 0.15 + this.hipRotation.y * (1 - this.adsT),
+      reloadDip * 0.3 + this.hipRotation.z * (1 - this.adsT),
     );
 
     // Crosshair dynamique selon la dispersion
@@ -221,7 +256,7 @@ export class Weapon {
         const k = (p - 0.18) / 0.22;
         const e = k * k;
         mag.visible = true;
-        TMP_OFFSET.set(0, -0.5 * e, 0.06 * e);
+        TMP_OFFSET.set(0, -this.magDrop * e, this.magDrop * 0.12 * e);
         this.rig.setPartOffset(mag, TMP_OFFSET);
       } else if (p < 0.46) {
         mag.visible = false;
@@ -230,7 +265,7 @@ export class Weapon {
         const k = (p - 0.46) / 0.26;
         const e = 1 - Math.pow(1 - k, 3);
         mag.visible = true;
-        TMP_OFFSET.set(0, -0.5 * (1 - e), 0.06 * (1 - e));
+        TMP_OFFSET.set(0, -this.magDrop * (1 - e), this.magDrop * 0.12 * (1 - e));
         this.rig.setPartOffset(mag, TMP_OFFSET);
       } else if (p < 0.8) {
         // Claquement de mise en place (overshoot)
@@ -402,6 +437,8 @@ export class Weapon {
     const mag = this.rig.parts.mag;
     const magRest = mag ? this.rig.restPositions.get(mag) : undefined;
     return {
+      id: this.config.id,
+      name: this.config.name,
       ammo: this.ammo,
       reserve: this.reserve,
       adsT: +this.adsT.toFixed(3),

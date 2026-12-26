@@ -30,6 +30,8 @@ téléchargement requis au build.
 | Tirer | Clic gauche (automatique) |
 | Visée ADS | Clic droit |
 | Recharger | R |
+| Changer d'arme | 1 / 2 ou molette |
+| Mêlée (couteau) | V |
 | Sprinter | Shift |
 | Sauter | Espace |
 | Pause | Échap |
@@ -391,9 +393,41 @@ des spawns/pickups — les tests `nav` et `interiors` restent verts. Mesures
 (menu, caméra fixe) : Romaniargues **229 → 231 draw calls, 279k → 361k triangles**
 (+32,7k tris de scène, ×3 passages). Captures : `.cache/shots/street-*.png`.
 
+## Arsenal : 2ᵉ arme, switch et mêlée (phase 5)
+
+- **Pistolet 9mm** (`WEAPONS.pistol`) : semi-auto, 40 dégâts, 12 coups,
+  reserve 96, reload 1,5 s. Aucun GLB disponible → **modèle procédural**
+  (`buildPistolModel` dans `src/weapon/ProceduralModels.ts`, boîtes/
+  cylindres à l'échelle réelle, pièces `bolt`/`mag`/`barrel`/`trigger`
+  nommées pour le rig générique) habillé des **mêmes matériaux** que le M4
+  (`enhanceWeaponMaterials`, exporté depuis `assets.ts` ; teintes `Blade`/
+  `Grip` ajoutées pour le couteau et les poignées). Variante data-driven :
+  champ `procedural` de la config, utilisé si `modelKey` n'a pas de GLB.
+- **`Arsenal`** (`src/weapon/Arsenal.ts`) : une `Weapon` par entrée de
+  `WEAPONS`, switch **1 / 2 / molette** (`Input.consumeWheel`, latch comme
+  les touches) avec transition **Lower/Raise** (0,16 s / 0,22 s). Munitions,
+  cooldown et reload **par arme conservés** (une arme rangée n'est plus
+  update : son reload est suspendu, pas annulé) ; HUD resynchronisé à chaque
+  switch (nom + munitions, nouvel élément `#weapon-name`). Seule l'arme
+  active touche la caméra (FOV) et le HUD. Caisses de munitions → arme active.
+- **Mêlée** (`src/weapon/Melee.ts`) : touche **V**, couteau procédural
+  (lame + garde + poignée), coup en 3 temps (armé 0,16 s → frappe 0,16 s →
+  retour 0,23 s), impact à 0,22 s : raycast 2,2 m sur les **hitbox
+  existantes** (multiplicateurs de zone réutilisés), 55 dégâts, cooldown
+  0,35 s, pas de munitions ; l'arme à feu est masquée pendant le coup.
+- Config viewmodel enrichie (défauts = comportement M4 inchangé) :
+  `reloadMagDrop` (chute de chargeur, 0,2 m pour le pistolet) et
+  `hipRotation` (rotation de hanche fondue à zéro en ADS).
+- **Audio gelé** : le pistolet utilise le profil `pistol` déjà présent dans
+  `AudioEngine` ; pour le couteau, aucun whoosh/contact chair n'existe →
+  aucun appel (seul `audio.impact()` sur un mur, méthode existante).
+- Test dédié : `node tests/arsenal.cjs` (7/7 : switch touches + molette,
+  munitions/reload indépendants, mêlée sur zombie, HUD). Captures viewmodel :
+  `.cache/shots/arsenal-*.png`.
+
 ## Pistes d'évolution
 
-- Autres armes via le système data-driven (pistolet, shotgun, DMR…) —
+- Autres armes via le système data-driven (shotgun, DMR…) —
   profils audio déjà prêts.
 - Animations squelettiques (mains sur l'arme, rechargement tactique /
   à vide différenciés).

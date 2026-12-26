@@ -100,7 +100,16 @@ Dossier : `D:\AI\Jeux FPS realiste`. **Répondre à l'utilisateur en français.*
   calls/frame) et **LOD zombies** (hystérésis 45/35 m, 24k → 4,8k tris au loin,
   soudure `mergeVertices` préalable indispensable) livrés — test
   `node tests/lod.cjs` (4/4). Reste : MNT 129².
-- ⬜ Phase 5 : arsenal (2ᵉ arme, switch, mêlée).
+- ✅ Phase 5 : arsenal — `src/weapon/Arsenal.ts` (une `Weapon` par entrée de
+  `WEAPONS`, switch 1/2/molette avec transition Lower/Raise, munitions et
+  reload conservés par arme, HUD nom + munitions resynchronisé) +
+  `src/weapon/Melee.ts` (touche V, couteau procédural, 55 dégâts à 2,2 m via
+  les hitbox existantes, cooldown, sans munitions). Seconde arme : **pistolet
+  9mm procédural** (`src/weapon/ProceduralModels.ts`, champ `procedural` de
+  `WeaponConfig` — aucun GLB, matériaux existants réutilisés). Config
+  viewmodel : `reloadMagDrop` + `hipRotation` (défauts = M4 inchangée).
+  Audio gelé : profil `pistol` existant réutilisé ; pas de son de couteau
+  (documenté dans Melee.ts). Test `node tests/arsenal.cjs` (7/7).
 - 🟡 Phase 6 (en cours) : **intérieurs visitables** — `src/world/interiors.ts`
   génère coquille (porte + fenêtres), cloisons découpées au polygone, sol, toit
   et colliders ; MNT suréchantillonné 129² avec plate-forme par bâtiment ;

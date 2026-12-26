@@ -6,6 +6,7 @@ Harnais Puppeteer-core + Chrome pour tester le jeu sans souris ni clavier réels
 npm run dev -- --port 5173 --strictPort   # une instance pour toute la campagne
 node tests/smoke.cjs                      # les deux maps démarrent, sans erreur console
 node tests/lod.cjs                        # drones instanciés + LOD zombies (phase 4)
+node tests/arsenal.cjs                    # switch 1/2/molette, reload par arme, mêlée V (phase 5)
 node tests/diag.cjs "?map=romaniargues"   # captures + backend + erreurs pour des URLs données
 ```
 

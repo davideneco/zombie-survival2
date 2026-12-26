@@ -198,7 +198,7 @@ function prepareModel(model: THREE.Group): void {
  * le détail vient des maps de surface, la teinte reste maîtrisée.
  * Les UV sont bakés par WeaponRig en unités de tuile.
  */
-function enhanceWeaponMaterials(model: THREE.Group, gunMetal: PBRSet): void {
+export function enhanceWeaponMaterials(model: THREE.Group, gunMetal: PBRSet): void {
   const PART_PARAMS: Record<string, { color: number; metalness: number; roughness: number }> = {
     // Teintes claires : un métal sombre (metalness élevé + albedo foncé) rend
     // quasi noir sans environnement très lumineux. On garde le détail des maps
@@ -206,6 +206,11 @@ function enhanceWeaponMaterials(model: THREE.Group, gunMetal: PBRSet): void {
     Primary: { color: 0x6f7681, metalness: 0.45, roughness: 0.42 }, // carcasse : acier bleui
     Secondary: { color: 0x4a5058, metalness: 0.15, roughness: 0.55 }, // polymère
     Highlight: { color: 0x9aa3ad, metalness: 0.6, roughness: 0.32 }, // métal usé clair
+    // Lame de couteau (modèle procédural, phase 5) : acier poli plus clair.
+    Blade: { color: 0xc9ced6, metalness: 0.85, roughness: 0.28 },
+    // Polymère sombre des poignées procédurales (pistolet, couteau) : très
+    // peu métallique pour ne pas capter le fill light du viewmodel.
+    Grip: { color: 0x24272c, metalness: 0.05, roughness: 0.75 },
   };
   const cache = new Map<string, THREE.MeshStandardMaterial>();
   // Détail d'albedo procédural (métal brossé, rayures) : sans lui l'arme est

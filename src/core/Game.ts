@@ -5,6 +5,7 @@ import { Level } from '../world/Level';
 import { RomaniarguesLevel, loadRomaniarguesData, RomaniarguesData } from '../world/RomaniarguesLevel';
 import { Player } from '../player/Player';
 import { Weapon } from '../weapon/Weapon';
+import { Arsenal } from '../weapon/Arsenal';
 import { Effects } from '../weapon/Effects';
 import { Targets } from '../game/Targets';
 import { ZombieManager } from '../game/ZombieManager';
@@ -13,7 +14,6 @@ import { Pickups } from '../game/Pickups';
 import { AudioEngine } from '../audio/AudioEngine';
 import { Hud } from '../ui/Hud';
 import { GameAssets } from '../world/assets';
-import { WEAPONS } from '../weapon/WeaponConfig';
 
 type GameState = 'menu' | 'playing' | 'paused' | 'dead';
 
@@ -41,7 +41,7 @@ export class Game {
   private readonly level: Level;
   private readonly player: Player;
   private readonly zombies: ZombieManager;
-  private readonly weapon: Weapon;
+  private readonly arsenal: Arsenal;
   private readonly pickups: Pickups;
   private readonly effects: Effects;
   private readonly targets: Targets;
@@ -51,6 +51,11 @@ export class Game {
   private state: GameState = 'menu';
   private score = 0;
   private elapsed = 0;
+
+  /** Arme active de l'arsenal (raccourci pour le debug et les tests). */
+  private get weapon(): Weapon {
+    return this.arsenal.active;
+  }
 
   /** Boucle de vagues (survival, phase 2). */
   private wave = 1;
@@ -171,8 +176,8 @@ export class Game {
       onKill: (points) => this.addScore(points),
       onWaveCleared: (wave) => this.handleWaveCleared(wave),
     });
-    this.weapon = new Weapon(
-      WEAPONS.m4,
+    // Arsenal (phase 5) : une Weapon par entrée de WEAPONS + mêlée.
+    this.arsenal = new Arsenal(
       this.camera,
       this.input,
       this.player,
@@ -185,7 +190,7 @@ export class Game {
       assets,
     );
     this.pickups = new Pickups(this.scene, assets, {
-      onAmmo: (amount) => this.weapon.addReserve(amount),
+      onAmmo: (amount) => this.arsenal.addReserve(amount),
       onHealth: (amount) => this.player.heal(amount),
     }, this.level);
 
@@ -237,7 +242,7 @@ export class Game {
     if (this.state === 'playing') {
       this.player.update(dt);
       this.zombies.update(dt, this.player);
-      this.weapon.update(dt, true);
+      this.arsenal.update(dt, true);
       this.pickups.update(dt, this.elapsed, this.player);
       // Sync santé à chaque frame (écriture DOM cachée dans Hud) : quelle
       // que soit la source de dégâts, la barre reste à jour.
@@ -254,10 +259,10 @@ export class Game {
 
       if (!this.player.alive) this.onPlayerDeath();
     } else {
-      this.weapon.update(dt, false);
+      this.arsenal.update(dt, false);
     }
 
-    this.weapon.group.visible = this.state === 'playing' || this.state === 'paused';
+    this.arsenal.setGameVisible(this.state === 'playing' || this.state === 'paused');
     this.targets.update(dt, this.elapsed);
     this.effects.update(dt);
     this.postfx.render();
@@ -305,7 +310,7 @@ export class Game {
     this.hud.setScore(0);
     this.player.reset();
     this.hud.setHealth(this.player.health, this.player.maxHealth);
-    this.weapon.reset();
+    this.arsenal.reset();
     this.targets.reset();
     this.zombies.reset();
     this.pickups.reset();
@@ -393,6 +398,7 @@ export class Game {
         alive: this.player.alive,
       },
       weapon: this.weapon.getDebugState(),
+      arsenal: this.arsenal.getDebugState(),
       zombies: this.zombies.getDebugState(this.player),
       pickups: this.pickups.getDebugState(),
     };

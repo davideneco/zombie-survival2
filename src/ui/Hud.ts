@@ -7,6 +7,7 @@ export class Hud {
   private readonly waveSubEl = document.getElementById('wave-sub')!;
   private readonly ammoMagEl = document.getElementById('ammo-mag')!;
   private readonly ammoReserveEl = document.getElementById('ammo-reserve')!;
+  private readonly weaponNameEl = document.getElementById('weapon-name')!;
   private readonly reloadEl = document.getElementById('reload-indicator')!;
   private readonly healthFill = document.getElementById('health-fill')!;
   private readonly healthText = document.getElementById('health-text')!;
@@ -22,6 +23,14 @@ export class Hud {
   private lastCrosshairOpacity = -1;
   private lastHealthWidth = '';
   private lastHealthLabel = '';
+  private lastWeaponName = '';
+
+  /** Nom de l'arme active (switch 1/2/molette) — écriture DOM si changement. */
+  setWeaponName(name: string): void {
+    if (name === this.lastWeaponName) return;
+    this.lastWeaponName = name;
+    this.weaponNameEl.textContent = name;
+  }
 
   setAmmo(mag: number, reserve: number): void {
     this.ammoMagEl.textContent = String(mag);
