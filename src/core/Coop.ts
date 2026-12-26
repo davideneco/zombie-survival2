@@ -6,6 +6,17 @@ import * as THREE from 'three/webgpu';
  * (même origine, même profil navigateur — aucun serveur dédié, aucune
  * nouvelle dépendance).
  *
+ * Phase 8 suite : un **transport WebSocket** optionnel porte le MÊME
+ * protocole vers un serveur dédié (`server/coop.mjs`) pour du jeu
+ * **inter-machines**. Il est sélectionné par le paramètre d'URL `server`
+ * (ex. `?coop=host&server=ws://localhost:8787` ; valeur vide = constante
+ * `DEFAULT_COOP_SERVER_URL`). Sans `server`, BroadcastChannel reste le
+ * transport par défaut : solo et co-op local strictement inchangés. En
+ * WebSocket, le serveur attribue l'identifiant joueur, relaie les messages
+ * entre les pairs du salon et synthétise un `bye` à toute déconnexion ;
+ * le modèle reste **hôte-autoritaire** (le serveur ne simule pas les
+ * zombies — limite documentée, simulation serveur = prochaine étape).
+ *
  * Rôles :
  * - **hôte** (`?coop=host`) : simule les zombies (IA, vagues, dégâts) comme
  *   en solo, et diffuse leurs positions/états 10 fois par seconde.
@@ -130,6 +141,10 @@ type CoopMessage =
   | { t: 'score'; from: string; points: number }
   | { t: 'bye'; from: string; name: string };
 
+/** URL par défaut du serveur co-op WebSocket (phase 8 suite) — surchargeable
+ *  par le paramètre d'URL `server` (valeur vide = cette constante). */
+export const DEFAULT_COOP_SERVER_URL = 'ws://localhost:8787';
+
 const CHANNEL_PREFIX = 'fps-zombie-coop-';
 /** Renvoi du hello tant que le pair n'est pas apparié (ms). */
 const HELLO_INTERVAL_MS = 400;
@@ -141,6 +156,120 @@ const SNAPSHOT_INTERVAL_MS = 100;
 const TIMEOUT_CHECK_MS = 500;
 /** Le pair est déclaré déconnecté après ce silence (ms). */
 const PEER_TIMEOUT_MS = 3000;
+
+// --- Transports (phase 8 suite) ---------------------------------------------
+
+/** Messages de contrôle émis par le serveur WebSocket (hors protocole
+ *  entre pairs) : attribution d'identifiant et refus de salon plein. */
+type CoopServerControl =
+  | { t: 'assigned'; id: string; session: string }
+  | { t: 'rejected'; reason: string };
+
+/** Transport de messages co-op : BroadcastChannel (défaut) ou WebSocket. */
+interface CoopTransport {
+  onMessage: ((msg: CoopMessage) => void) | null;
+  send(msg: CoopMessage): void;
+  close(): void;
+}
+
+/** Transport BroadcastChannel (défaut, inchangé) : même navigateur. */
+class BroadcastChannelTransport implements CoopTransport {
+  onMessage: ((msg: CoopMessage) => void) | null = null;
+  private readonly channel: BroadcastChannel;
+
+  constructor(sessionId: string) {
+    this.channel = new BroadcastChannel(CHANNEL_PREFIX + sessionId);
+    this.channel.onmessage = (ev: MessageEvent<CoopMessage>) => {
+      this.onMessage?.(ev.data);
+    };
+  }
+
+  send(msg: CoopMessage): void {
+    this.channel.postMessage(msg);
+  }
+
+  close(): void {
+    this.channel.close();
+  }
+}
+
+/**
+ * Transport WebSocket (phase 8 suite) : serveur dédié `server/coop.mjs`
+ * pour du co-op inter-machines. Le serveur attribue l'identifiant joueur
+ * (message `assigned`, qui déclenche le démarrage du protocole), relaie les
+ * messages entre les pairs du salon et synthétise un `bye` à toute
+ * déconnexion intempestive. Les messages partent en JSON (pas de clone
+ * structuré sur WebSocket) — le protocole n'utilise que des types JSON
+ * (nombres, chaînes, tableaux, objets plats), donc sérialisable tel quel.
+ */
+class WebSocketTransport implements CoopTransport {
+  onMessage: ((msg: CoopMessage) => void) | null = null;
+  private socket: WebSocket | null = null;
+  private closed = false;
+  /** Messages sérialisés émis avant l'ouverture de la socket. */
+  private pending: string[] = [];
+
+  constructor(
+    url: string,
+    sessionId: string,
+    name: string,
+    role: CoopRole,
+    /** Appelé avec l'identifiant attribué par le serveur. */
+    onAssigned: (id: string) => void,
+    /** Appelé si la socket se ferme sans `close()` volontaire. */
+    onClosed: () => void,
+  ) {
+    const target = new URL(url);
+    target.searchParams.set('session', sessionId);
+    target.searchParams.set('name', name);
+    target.searchParams.set('role', role);
+    const socket = new WebSocket(target);
+    this.socket = socket;
+    socket.onopen = () => {
+      for (const data of this.pending) socket.send(data);
+      this.pending = [];
+    };
+    socket.onmessage = (ev: MessageEvent) => {
+      let msg: CoopMessage | CoopServerControl;
+      try {
+        msg = JSON.parse(typeof ev.data === 'string' ? ev.data : '');
+      } catch {
+        return; // trame non JSON : ignorée
+      }
+      if (!msg || typeof msg !== 'object' || typeof msg.t !== 'string') return;
+      if (msg.t === 'assigned') {
+        onAssigned(msg.id);
+        return;
+      }
+      if (msg.t === 'rejected') {
+        console.warn('[Coop] Refus du serveur :', msg.reason);
+        return; // la socket va se fermer -> onClosed
+      }
+      this.onMessage?.(msg);
+    };
+    socket.onclose = () => {
+      if (!this.closed) onClosed();
+    };
+    socket.onerror = () => {
+      /* « onclose » suit toujours */
+    };
+  }
+
+  send(msg: CoopMessage): void {
+    if (this.closed) return;
+    const data = JSON.stringify(msg);
+    const socket = this.socket;
+    if (socket && socket.readyState === WebSocket.OPEN) socket.send(data);
+    else if (socket && socket.readyState === WebSocket.CONNECTING) this.pending.push(data);
+  }
+
+  close(): void {
+    this.closed = true;
+    this.socket?.close();
+    this.socket = null;
+    this.pending = [];
+  }
+}
 
 /** Étiquette texte au-dessus de l'avatar distant (sprite canvas, sans dépendance). */
 function makeLabelSprite(text: string): THREE.Sprite {
@@ -179,19 +308,27 @@ interface Replica {
 export class CoopSession {
   readonly role: CoopRole;
   readonly sessionId: string;
-  /** Identifiant unique de cet onglet (généré aléatoirement). */
-  readonly peerId: string;
+  /** Identifiant joueur : aléatoire en BroadcastChannel, **attribué par le
+   *  serveur** en WebSocket (d'où l'écriture interne via `_peerId`). */
+  private _peerId: string;
+  /** Identifiant joueur courant (lecture seule pour l'extérieur). */
+  get peerId(): string {
+    return this._peerId;
+  }
   readonly name: string;
+  /** Transport utilisé — exposé pour les tests headless. */
+  readonly transportKind: 'broadcast' | 'websocket';
 
   /** Groupe des zombies répliqués (client) — Game l'attache au groupe de
    *  zombies local pour que le raycast cosmétique du client s'y arrête. */
   readonly replicatedGroup = new THREE.Group();
 
-  private readonly channel: BroadcastChannel;
+  private readonly transport: CoopTransport;
   private readonly scene: THREE.Scene;
   private readonly callbacks: CoopCallbacks;
   private readonly timers: number[] = [];
   private closed = false;
+  private protocolStarted = false;
 
   private peer: {
     id: string;
@@ -235,17 +372,50 @@ export class CoopSession {
     name: string;
     scene: THREE.Scene;
     callbacks: CoopCallbacks;
+    /** URL du serveur WebSocket dédié (phase 8 suite) ; null/undefined =
+     *  BroadcastChannel (défaut, même navigateur). */
+    serverUrl?: string | null;
   }) {
     this.role = options.role;
     this.sessionId = options.sessionId;
     this.name = options.name;
     this.scene = options.scene;
     this.callbacks = options.callbacks;
-    this.peerId = Math.random().toString(36).slice(2, 10);
-    this.channel = new BroadcastChannel(CHANNEL_PREFIX + this.sessionId);
-    this.channel.onmessage = (ev: MessageEvent<CoopMessage>) => this.onMessage(ev);
+    this._peerId = Math.random().toString(36).slice(2, 10);
     this.scene.add(this.replicatedGroup);
+    window.addEventListener('beforeunload', this.onUnload);
+    window.addEventListener('pagehide', this.onUnload);
 
+    const serverUrl = options.serverUrl ?? null;
+    if (serverUrl) {
+      // Transport WebSocket : le protocole (hello + timers) ne démarre
+      // qu'après attribution de l'identifiant par le serveur.
+      this.transportKind = 'websocket';
+      this.transport = new WebSocketTransport(
+        serverUrl,
+        this.sessionId,
+        this.name,
+        this.role,
+        (id) => {
+          this._peerId = id;
+          this.startProtocol();
+        },
+        () => this.onTransportClosed(),
+      );
+      this.transport.onMessage = (msg) => this.onMessage(msg);
+    } else {
+      this.transportKind = 'broadcast';
+      this.transport = new BroadcastChannelTransport(this.sessionId);
+      this.transport.onMessage = (msg) => this.onMessage(msg);
+      this.startProtocol();
+    }
+  }
+
+  /** Démarre les timers réseau et le hello initial. En WebSocket, appelé
+   *  après réception de l'identifiant attribué par le serveur. */
+  private startProtocol(): void {
+    if (this.protocolStarted || this.closed) return;
+    this.protocolStarted = true;
     // Timers réseau dédiés (setInterval) : découplés de la boucle de rendu,
     // qui tourne à ~3 fps en headless logiciel — la synchro reste à 10 Hz.
     this.timers.push(
@@ -258,16 +428,22 @@ export class CoopSession {
       this.timers.push(window.setInterval(() => this.broadcastSnapshot(), SNAPSHOT_INTERVAL_MS));
     }
     this.timers.push(window.setInterval(() => this.checkTimeout(), TIMEOUT_CHECK_MS));
-    window.addEventListener('beforeunload', this.onUnload);
-    window.addEventListener('pagehide', this.onUnload);
     this.sendHello();
+  }
+
+  /** Fermeture inattendue du transport WebSocket (serveur injoignable,
+   *  salon refusé, coupure réseau) : on libère le pair comme sur un timeout. */
+  private onTransportClosed(): void {
+    if (this.closed) return;
+    console.warn('[Coop] Connexion WebSocket fermée (serveur ou réseau)');
+    if (this.peer) this.dropPeer(true);
   }
 
   // --- Émission ------------------------------------------------------------
 
   private send(msg: CoopMessage): void {
     if (this.closed) return;
-    this.channel.postMessage(msg);
+    this.transport.send(msg);
   }
 
   private sendHello(): void {
@@ -319,9 +495,8 @@ export class CoopSession {
 
   // --- Réception -----------------------------------------------------------
 
-  private onMessage(ev: MessageEvent<CoopMessage>): void {
+  private onMessage(msg: CoopMessage): void {
     if (this.closed) return;
-    const msg = ev.data;
     if (!msg || typeof msg !== 'object' || typeof msg.from !== 'string') return;
     if (msg.from === this.peerId) return; // ses propres messages (même onglet)
 
@@ -553,7 +728,7 @@ export class CoopSession {
     for (const t of this.timers) window.clearInterval(t);
     this.timers.length = 0;
     this.dropPeer(false);
-    this.channel.close();
+    this.transport.close();
     window.removeEventListener('beforeunload', this.onUnload);
     window.removeEventListener('pagehide', this.onUnload);
   }
@@ -563,6 +738,7 @@ export class CoopSession {
     return {
       role: this.role,
       sessionId: this.sessionId,
+      transport: this.transportKind,
       peerId: this.peerId,
       name: this.name,
       closed: this.closed,

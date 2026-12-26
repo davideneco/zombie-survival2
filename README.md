@@ -498,14 +498,55 @@ des spawns/pickups — les tests `nav` et `interiors` restent verts. Mesures
   navigateur : appariement, avatars dans les deux sens, réplication
   hôte→client, tirs client→dégâts autoritaires hôte, zombie qui blesse le
   client avec accusé à l'hôte, déconnexion, non-régression solo).
-- **Prochaine étape** : serveur dédié **WebSocket** autoritaire pour du
-  co-op inter-machines (le protocole de messages de `CoopSession` est
-  conçu pour être porté tel quel).
+- **Prochaine étape** : simulation autoritaire des zombies côté serveur
+  (l'hôte navigateur reste auteur pour l'instant, voir section suivante).
+
+## Co-op inter-machines : serveur WebSocket (phase 8 suite)
+
+- **Principe** : `server/coop.mjs` (Node + `ws`) porte le **même protocole**
+  de `Coop.ts` vers de vraies machines. Le paramètre d'URL `server`
+  sélectionne le transport WebSocket ; **sans lui, BroadcastChannel reste le
+  défaut** et le solo est inchangé.
+- **Lancer le serveur** (port **8787** par défaut) :
+
+  ```bash
+  npm run coop                  # ws://localhost:8787
+  COOP_PORT=9000 npm run coop   # port personnalisé
+  node server/coop.mjs 9000     # équivalent en argument
+  ```
+
+- **Côté joueurs** (deux machines, même session) :
+  - hôte : `http://hote:5173/?coop=host&server=ws://ADRESSE_SERVEUR:8787`
+  - client : `http://client:5173/?coop=join&server=ws://ADRESSE_SERVEUR:8787`
+  - `coopSession` (défaut `default`) nomme le salon, `coopName` le pseudo ;
+    `server` vide (`?coop=host&server`) utilise la constante
+    `DEFAULT_COOP_SERVER_URL` (`ws://localhost:8787`) de `src/core/Coop.ts`.
+  - Le pare-feu de la machine serveur doit laisser passer le port (8787),
+    et les pages servies en HTTPS exigeraient du `wss://`.
+- **Rôle du serveur** : salons de session (2 joueurs max, même logique que
+  `coopSession`), **attribution des identifiants joueur** (`assigned`),
+  relais des messages du protocole entre pairs (le champ `from` est réécrit
+  par le serveur), join/leave/déconnexion (un départ intempestif produit un
+  **`bye` synthétisé** que le pair restant traite comme un `bye` natif),
+  **heartbeat ping/pong** (10 s) et **timeout applicatif** (15 s sans
+  aucun message). Répondeur de santé HTTP sur `/`.
+- **Limite assumée de cette étape** : le modèle reste **hôte-autoritaire** —
+  le serveur **relai et arbitre la connexion, il ne simule pas les zombies**
+  (IA, vagues, dégâts restent calculés dans le navigateur de l'hôte ; si
+  l'hôte quitte, la simulation s'arrête). Pas de reconnexion automatique.
+  Les autres limites de la v1 demeurent (capsules répliquées, mêlée non
+  répliquée, drones/pickups locaux).
+- **Test dédié** : `node tests/coop-ws.cjs` — démarre le serveur sur un port
+  éphémère, ouvre **deux navigateurs séparés** (hôte + client, ce que
+  BroadcastChannel ne peut pas relier), vérifie appariement, identifiants
+  serveur, avatar distant, réplication des zombies hôte→client, heartbeat,
+  déconnexion propre, timeout d'un client muet, puis referme le serveur.
 
 ## Pistes d'évolution
 
-- Serveur dédié WebSocket pour le co-op inter-machines (phase 8 ne couvre
-  que le même navigateur via BroadcastChannel).
+- **Simulation autoritaire côté serveur** : déplacer IA/vagues/dégâts des
+  zombies dans `server/coop.mjs` (le protocole `zombies`/`playerDamage` est
+  déjà en place, il suffirait d'inverser la source de vérité).
 - Autres armes via le système data-driven (shotgun, DMR…) —
   profils audio déjà prêts.
 - Animations squelettiques (mains sur l'arme, rechargement tactique /

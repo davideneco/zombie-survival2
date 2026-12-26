@@ -2,7 +2,7 @@ import * as THREE from 'three/webgpu';
 import { Input } from './Input';
 import { PostFX } from './PostFX';
 import { DayNightCycle, DayNightMode, NIGHT_HP_BONUS } from './DayNight';
-import { CoopSession } from './Coop';
+import { CoopSession, DEFAULT_COOP_SERVER_URL } from './Coop';
 import type { RemoteShot, ShotInfo } from './Coop';
 import { Level } from '../world/Level';
 import { RomaniarguesLevel, loadRomaniarguesData, RomaniarguesData } from '../world/RomaniarguesLevel';
@@ -226,17 +226,22 @@ export class Game {
     this.hud.setClock(this.dayNight.clockLabel());
 
     // --- Co-op (phase 8) : ?coop=host / ?coop=join (+ coopSession, coopName).
-    // Deux onglets du même navigateur communiquent par BroadcastChannel.
-    // Sans paramètre coop : cette session reste nulle, solo inchangé.
+    // Transport : BroadcastChannel par défaut (deux onglets du même
+    // navigateur) ; le paramètre `server` bascule sur le serveur WebSocket
+    // dédié (inter-machines, phase 8 suite) — ex. ?coop=host&server=ws://localhost:8787,
+    // valeur vide = URL par défaut. Sans paramètre coop : session nulle,
+    // solo inchangé.
     const urlParams = new URLSearchParams(window.location.search);
     const coopParam = urlParams.get('coop');
     if (coopParam === 'host' || coopParam === 'join') {
       try {
+        const serverParam = urlParams.get('server');
         this.coop = new CoopSession({
           role: coopParam === 'host' ? 'host' : 'client',
           sessionId: urlParams.get('coopSession') ?? 'default',
           name:
             urlParams.get('coopName') ?? (coopParam === 'host' ? 'Hôte' : 'Coéquipier'),
+          serverUrl: serverParam === null ? null : serverParam.trim() || DEFAULT_COOP_SERVER_URL,
           scene: this.scene,
           callbacks: {
             getLocalState: () => ({
@@ -279,7 +284,7 @@ export class Game {
           w.onShot = (info) => this.handleLocalShot(info);
         }
       } catch (e) {
-        // BroadcastChannel indisponible : repli solo propre.
+        // Transport indisponible (BroadcastChannel ou WebSocket) : repli solo propre.
         console.warn('[Coop] Session indisponible, repli solo :', e);
         this.coop = null;
       }

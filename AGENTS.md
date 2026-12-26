@@ -156,6 +156,17 @@ Dossier : `D:\AI\Jeux FPS realiste`. **Répondre à l'utilisateur en français.*
   (rôle, pair, répliques, compteurs), `debugCoopDisconnect()`,
   `debugSetRenderPaused(bool)` (tests multi-onglets en rendu logiciel).
   Test `node tests/coop.cjs` (16 checks, deux pages Puppeteer).
+  **Phase 8 suite — serveur WebSocket dédié** (`server/coop.mjs`, Node + `ws`,
+  script `npm run coop`, port 8787 défaut/COOP_PORT) : salons de session,
+  identifiants joueur attribués par le serveur, relais du protocole Coop.ts
+  entre pairs, bye synthétisé à toute déconnexion, heartbeat ping/pong +
+  timeout applicatif. Côté client, transport WebSocket sélectionnable par
+  `?coop=host&server=ws://…` (constante `DEFAULT_COOP_SERVER_URL`, valeur
+  vide = défaut) ; **BroadcastChannel reste le défaut sans `server`**.
+  Modèle toujours **hôte-autoritaire** : le serveur relaie, ne simule pas
+  les zombies (prochaine étape : simulation autoritaire côté serveur).
+  Test `node tests/coop-ws.cjs` (deux pages Puppeteer pointant vers un
+  serveur de test éphémère, refermé à la fin).
   **Limites v1** : 2 joueurs max, zombies répliqués = capsules (pas de
   modèles/animations skinnés), mêlée non répliquée, drones/pickups locaux,
   si l'hôte meurt la simulation s'arrête. **Prochaine étape** : serveur

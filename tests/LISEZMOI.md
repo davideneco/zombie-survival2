@@ -9,6 +9,7 @@ node tests/lod.cjs                        # drones instanciés + LOD zombies (ph
 node tests/arsenal.cjs                    # switch 1/2/molette, reload par arme, mêlée V (phase 5)
 node tests/daynight.cjs                   # cycle jour/nuit, bonus PV nuit, option persistée (phase 7)
 node tests/coop.cjs                       # co-op 2 onglets BroadcastChannel : appariement, avatar, réplication (phase 8)
+node tests/coop-ws.cjs                    # co-op inter-machines via serveur WebSocket : 2 navigateurs séparés (phase 8 suite)
 node tests/diag.cjs "?map=romaniargues"   # captures + backend + erreurs pour des URLs données
 ```
 
@@ -17,6 +18,15 @@ node tests/diag.cjs "?map=romaniargues"   # captures + backend + erreurs pour de
   En rendu logiciel, il suspend la boucle de rendu des pages inactives
   (`debugSetRenderPaused`) pour ne pas saturer le CPU — les timers réseau
   BroadcastChannel continuent de tourner.
+
+- `tests/coop-ws.cjs` démarre **le serveur `server/coop.mjs` sur un port
+  éphémère** (heartbeat et timeout raccourcis pour le test), puis ouvre
+  **deux navigateurs Chrome séparés** (hôte + client pointant vers
+  `?coop=…&server=ws://localhost:PORT`) : BroadcastChannel ne franchit pas
+  les processus, l'appariement prouve donc le transport WebSocket. Vérifie
+  aussi les identifiants attribués par le serveur, le heartbeat ping/pong,
+  la déconnexion propre (bye synthétisé) et le timeout d'un client muet
+  (client WS brut `ws`), puis **referme le serveur**.
 
 - `tests/harness.cjs` : `openGame(query, options)` → `{ start, state, eval, renderInfo, fps, shot, hold, close, errors }`.
   Force `?renderer=webgl` par défaut (`options.renderer === false` pour essayer WebGPU).
