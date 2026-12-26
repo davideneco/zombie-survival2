@@ -1,8 +1,12 @@
+import type { DayNightMode } from '../core/DayNight';
+
 export class Hud {
   private readonly hud = document.getElementById('hud')!;
   private readonly crosshair = document.getElementById('crosshair')!;
   private readonly hitmarkerEl = document.getElementById('hitmarker')!;
   private readonly scoreEl = document.getElementById('score')!;
+  private readonly clockEl = document.getElementById('clock')!;
+  private readonly dayNightSelector = document.getElementById('daynight-selector')!;
   private readonly waveTitleEl = document.getElementById('wave-title')!;
   private readonly waveSubEl = document.getElementById('wave-sub')!;
   private readonly ammoMagEl = document.getElementById('ammo-mag')!;
@@ -24,6 +28,32 @@ export class Hud {
   private lastHealthWidth = '';
   private lastHealthLabel = '';
   private lastWeaponName = '';
+  private lastClock = '';
+
+  /** Horloge du cycle jour/nuit (discrète, sous le score) — écriture DOM
+   *  uniquement si la minute affichée change. */
+  setClock(label: string): void {
+    if (label === this.lastClock) return;
+    this.lastClock = label;
+    this.clockEl.textContent = label;
+  }
+
+  /** Branchement du sélecteur jour/nuit de l'overlay (menu/pause). */
+  onDayNightMode(cb: (mode: DayNightMode) => void): void {
+    this.dayNightSelector.querySelectorAll<HTMLElement>('[data-dn]').forEach((el) => {
+      el.addEventListener('click', (e) => {
+        e.preventDefault();
+        cb(el.dataset.dn as DayNightMode);
+      });
+    });
+  }
+
+  /** Surbrillance de l'option jour/nuit active dans le sélecteur. */
+  setDayNightMode(mode: DayNightMode): void {
+    this.dayNightSelector.querySelectorAll<HTMLElement>('[data-dn]').forEach((el) => {
+      el.classList.toggle('selected', el.dataset.dn === mode);
+    });
+  }
 
   /** Nom de l'arme active (switch 1/2/molette) — écriture DOM si changement. */
   setWeaponName(name: string): void {

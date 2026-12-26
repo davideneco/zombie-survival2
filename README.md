@@ -425,6 +425,44 @@ des spawns/pickups — les tests `nav` et `interiors` restent verts. Mesures
   munitions/reload indépendants, mêlée sur zombie, HUD). Captures viewmodel :
   `.cache/shots/arsenal-*.png`.
 
+## Cycle jour/nuit, ambiance & polish (phase 7)
+
+- **`DayNightCycle`** (`src/core/DayNight.ts`) : horloge sur une **journée de
+  14 minutes réelles** (24 h de jeu), départ à 16 h en mode auto. Facteur nuit
+  continu (0 = jour, 1 = nuit) : nuit 21 h–5 h, jour 7 h–19 h, fondus
+  smoothstep à l'aube (5–7 h) et au crépuscule (19–21 h). L'horloge n'avance
+  qu'en jeu et en mode auto ; affichage discret `#clock` sous le score.
+- **Option menu/pause** (sélecteur `CIEL` de l'overlay, `#daynight-selector`) :
+  **Auto / Jour / Nuit**, persistée en `localStorage` (`fps-zombie-daynight`).
+  Tout changement de mode est **fondu en ~1,5 s** (vitesse limitée), jamais un
+  saut brutal ; en mode fixe l'horloge se cale sur midi / 22 h.
+- **Ambiance par map** : `Level.ambience` (`LevelAmbience`) porte les
+  constantes jour/nuit de chaque map (arène par défaut, surchargée par
+  `RomaniarguesLevel`) : exposition tone mapping, `scene.environmentIntensity`,
+  `scene.backgroundIntensity` (ciel visible), soleil/lune (même
+  `DirectionalLight`, couleur bleutée la nuit), lumière hémisphérique (ajoutée
+  à l'arène pour un rig identique sur les deux maps) et fog (couleur +
+  distances resserrées la nuit → visibilité réduite). `Level.applyNightFactor(f)`
+  pousse soleil/hémisphère/fog ; `DayNightCycle` gère exposition/HDRI/ciel.
+  Romaniargues booste en plus `lampMaterial.emissiveIntensity` la nuit
+  (**lampes émissives existantes réutilisées, aucune nouvelle lumière**).
+- **Danger nocturne** : `ZombieManager.healthBonus` (piloté chaque frame par
+  Game) applique **+10 % de PV** aux zombies créés à nuit noire
+  (`1 + 0,1 × nightFactor`, interpolé pendant les transitions).
+- **APIs de debug déterministes** : `debugSetTimeOfDay(hours)`,
+  `debugSetNight(boolean)` (snap immédiat + resync du bonus de PV) ;
+  `getDebugState().daynight` expose heure, mode, facteur nuit, horloge,
+  exposition, intensités (env/ciel/soleil/hémisphère) et fog.
+- **Polish vérifié (existant conservé)** : damage flash (`Hud.damageFlash` sur
+  chaque dégât joueur), indicateur de vague + message de fin
+  (`setWave` / `setWaveIntermission`), écran de mort « VOUS ÊTES MORT » avec
+  score et bouton **REJOUER** fonctionnel (vérifié à l'exécution).
+- Test dédié : `node tests/daynight.cjs` (11/11 : passage jour→nuit via debug,
+  exposition/intensités qui changent, captures jour/nuit comparées par
+  luminance PNG sur les **deux maps**, bonus de PV, option jour/nuit permanent
+  + persistance après rechargement, fondu progressif). Captures :
+  `.cache/shots/daynight-*.png`.
+
 ## Pistes d'évolution
 
 - Autres armes via le système data-driven (shotgun, DMR…) —

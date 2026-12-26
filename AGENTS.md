@@ -37,7 +37,9 @@ Dossier : `D:\AI\Jeux FPS realiste`. **Répondre à l'utilisateur en français.*
   `window.__game.getDebugState()`, jamais sur le temps réel.**
   APIs de debug : `debugTeleport`, `debugAimAt`, `debugFireOnce`,
   `debugSpawnZombie`, `debugKillAllZombies`, `debugFreezeZombies`,
-  `debugSetTimeScale` (accélère le temps de jeu pour les tests).
+  `debugSetTimeScale` (accélère le temps de jeu pour les tests),
+  `debugSetTimeOfDay(hours)` / `debugSetNight(bool)` (cycle jour/nuit,
+  phase 7 — snap déterministe).
   Les tests ne capturent **jamais** la vraie souris (mode `noLock`
   automatique via `navigator.webdriver`).
 
@@ -123,7 +125,22 @@ Dossier : `D:\AI\Jeux FPS realiste`. **Répondre à l'utilisateur en français.*
   l’arène historique reste la map par défaut. Restent à faire : intérieurs et
   hauteurs réelles, relations multipolygon, pathfinding portes/seuils, spawns
   par les fenêtres, props/HDRI campagne, ambiance nocturne et photoréalisme.
-- ⬜ Phase 7 : ambiance/polish. ⬜ Phase 8 : co-op, méta.
+- ✅ Phase 7 : ambiance & polish — `src/core/DayNight.ts` (`DayNightCycle`) :
+  cycle jour/nuit jouable sur une **journée de 14 min réelles** (départ 16 h,
+  fondus aube/crépuscule), horloge discrète `#clock` sous le score, option
+  menu/pause **Auto / Jour / Nuit** (sélecteur `#daynight-selector`,
+  persistance `localStorage` `fps-zombie-daynight`, transitions fondues
+  ~1,5 s). Ambiance par map dans `Level.ambience` (`LevelAmbience`) :
+  exposition, `environmentIntensity`, `backgroundIntensity`, soleil/lune
+  (même directional light), hémisphère (ajoutée à l'arène) et fog resserré
+  la nuit ; `Level.applyNightFactor(f)` + surcharge Romaniargues (lampes
+  émissives boostées la nuit, aucune nouvelle lumière). Nuit plus dangereuse :
+  `ZombieManager.healthBonus` = +10 % PV à nuit noire. Debug déterministe :
+  `debugSetTimeOfDay(hours)`, `debugSetNight(bool)`,
+  `getDebugState().daynight`. Test `node tests/daynight.cjs` (11/11, captures
+  jour/nuit comparées par luminance sur les deux maps). Polish existant
+  vérifié : damage flash, indicateur/fin de vague, écran de mort + REJOUER.
+- ⬜ Phase 8 : co-op, méta.
 
 ## Conventions
 

@@ -1,6 +1,7 @@
 import * as THREE from 'three/webgpu';
 import { Input } from './Input';
 import { PostFX } from './PostFX';
+import { DayNightCycle, DayNightMode, NIGHT_HP_BONUS } from './DayNight';
 import { Level } from '../world/Level';
 import { RomaniarguesLevel, loadRomaniarguesData, RomaniarguesData } from '../world/RomaniarguesLevel';
 import { Player } from '../player/Player';
@@ -47,6 +48,7 @@ export class Game {
   private readonly targets: Targets;
   private readonly audio = new AudioEngine();
   private readonly hud = new Hud();
+  private readonly dayNight: DayNightCycle;
 
   private state: GameState = 'menu';
   private score = 0;
@@ -92,7 +94,8 @@ export class Game {
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = mapId === 'romaniargues' ? 0.82 : 0.95;
+    // L'exposition est fixée dans le constructeur depuis level.ambience
+    // (valeurs par map, pilotées ensuite par le cycle jour/nuit).
 
     await renderer.init();
 
@@ -114,10 +117,6 @@ export class Game {
     // ne PAS pré-filtrer soi-même, sinon double PMREM = environnement noir.
     this.scene.environment = assets.hdri;
     this.scene.background = assets.hdri;
-    this.scene.environmentIntensity = this.mapId === 'romaniargues' ? 0.65 : 1.0;
-    this.scene.fog = this.mapId === 'romaniargues'
-      ? new THREE.Fog(0xa9b8c6, 140, 650)
-      : new THREE.Fog(0xa9b8c6, 55, 120);
 
     this.camera = new THREE.PerspectiveCamera(
       75,
@@ -157,6 +156,13 @@ export class Game {
     this.level = this.mapId === 'romaniargues'
       ? new RomaniarguesLevel(this.scene, assets, mapData!)
       : new Level(this.scene, assets);
+    // Ambiance « plein jour » de la map (fog, HDRI, exposition) : les
+    // constantes par map vivent dans level.ambience et sont ensuite
+    // pilotées par le cycle jour/nuit (DayNightCycle).
+    const amb = this.level.ambience;
+    this.scene.fog = new THREE.Fog(amb.fogDay.color, amb.fogDay.near, amb.fogDay.far);
+    this.scene.environmentIntensity = amb.envDay;
+    this.renderer.toneMappingExposure = amb.exposureDay;
     this.effects = new Effects(this.scene, this.camera);
     this.targets = new Targets(
       this.scene,
@@ -196,6 +202,13 @@ export class Game {
 
     // Post-processing TSL : GTAO + bloom + vignette + MSAA
     this.postfx = new PostFX(this.renderer, this.scene, this.camera);
+
+    // Cycle jour/nuit (phase 7) : horloge 14 min, ambiance progressive,
+    // option auto / toujours jour / toujours nuit (persistée).
+    this.dayNight = new DayNightCycle(this.renderer, this.scene, this.level);
+    this.hud.onDayNightMode((mode) => this.setDayNightMode(mode));
+    this.hud.setDayNightMode(this.dayNight.mode);
+    this.hud.setClock(this.dayNight.clockLabel());
 
     this.timer.connect(document);
 
@@ -238,6 +251,12 @@ export class Game {
     this.timer.update();
     const dt = Math.min(this.timer.getDelta(), 0.05) * this.debugTimeScale;
     this.elapsed += dt;
+
+    // Cycle jour/nuit : horloge (en jeu, mode auto) + fondu d'ambiance.
+    this.dayNight.update(dt, this.state === 'playing');
+    // Danger nocturne : bonus de PV des zombies interpolé par le facteur nuit.
+    this.zombies.healthBonus = 1 + NIGHT_HP_BONUS * this.dayNight.nightFactor;
+    this.hud.setClock(this.dayNight.clockLabel());
 
     if (this.state === 'playing') {
       this.player.update(dt);
@@ -303,6 +322,12 @@ export class Game {
     } else if (this.state === 'paused') {
       this.input.requestLock();
     }
+  }
+
+  /** Option jour/nuit du menu/pause (auto / toujours jour / toujours nuit). */
+  private setDayNightMode(mode: DayNightMode): void {
+    this.dayNight.setMode(mode);
+    this.hud.setDayNightMode(mode);
   }
 
   private startGame(): void {
@@ -372,6 +397,7 @@ export class Game {
       wavePhase: this.wavePhase,
       intermissionTimer: +this.intermissionTimer.toFixed(2),
       elapsed: +this.elapsed.toFixed(2),
+      daynight: this.dayNight.getDebugState(),
       keys: [...this.input.keys],
       locked: this.input.locked,
       map: {
@@ -427,6 +453,25 @@ export class Game {
   /** Accélère le temps de jeu (tests headless : rendu software très lent). */
   debugSetTimeScale(v: number): void {
     this.debugTimeScale = Math.max(0.1, Math.min(v, 20));
+  }
+
+  /**
+   * Fixe l'heure du cycle jour/nuit (0–24 h) et applique aussitôt
+   * l'ambiance correspondante (tests headless déterministes).
+   */
+  debugSetTimeOfDay(hours: number): void {
+    this.dayNight.debugSetTimeOfDay(hours);
+    // Bonus de PV nocturne resynchronisé tout de suite (sinon il ne
+    // suivrait qu'à la frame suivante : tests non déterministes).
+    this.zombies.healthBonus = 1 + NIGHT_HP_BONUS * this.dayNight.nightFactor;
+    this.hud.setClock(this.dayNight.clockLabel());
+  }
+
+  /** Force la nuit (true) ou le jour (false) aussitôt (tests headless). */
+  debugSetNight(night: boolean): void {
+    this.dayNight.debugSetNight(night);
+    this.zombies.healthBonus = 1 + NIGHT_HP_BONUS * this.dayNight.nightFactor;
+    this.hud.setClock(this.dayNight.clockLabel());
   }
 
   /**

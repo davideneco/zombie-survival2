@@ -35,6 +35,32 @@ export interface LevelBounds {
 }
 
 /**
+ * Réglages d'ambiance d'une map, interpolés par le cycle jour/nuit
+ * (DayNightCycle). Les valeurs « day » décrivent le plein jour historique
+ * de la map ; les valeurs « night » la nuit noire. Chaque map surcharge
+ * `ambience` avec ses propres constantes.
+ */
+export interface LevelAmbience {
+  /** Exposition du tone mapping : plein jour / nuit noire. */
+  exposureDay: number;
+  exposureNight: number;
+  /** Intensité de l'environnement HDRI (réflexions PBR) : jour / nuit. */
+  envDay: number;
+  envNight: number;
+  /** Intensité du ciel visible (scene.backgroundIntensity) la nuit. */
+  backgroundNight: number;
+  /** Soleil (directional light) : intensité + couleur jour / nuit (lune). */
+  sunDay: { intensity: number; color: THREE.Color };
+  sunNight: { intensity: number; color: THREE.Color };
+  /** Lumière hémisphérique (ciel/sol) : intensité jour / nuit. */
+  hemiDay: number;
+  hemiNight: number;
+  /** Fog : couleur + distances jour / nuit (visibilité réduite la nuit). */
+  fogDay: { color: THREE.Color; near: number; far: number };
+  fogNight: { color: THREE.Color; near: number; far: number };
+}
+
+/**
  * Niveau jouable : arène industrielle. L'architecture (murs, sol,
  * plateforme, piliers) utilise des boxes avec matériaux PBR scannés ;
  * les props (caisses, fûts, barrières, jerrycans) sont de vrais modèles
@@ -50,6 +76,28 @@ export class Level {
   readonly colliders: THREE.Box3[] = [];
   readonly shootables: THREE.Object3D[] = [];
   private colliderGridCache: ColliderGrid | null = null;
+
+  /** Soleil et lumière hémisphérique de la map — assignés dans
+   *  buildLights() (arène) ou buildMapLights() (Romaniargues), puis
+   *  pilotés par le cycle jour/nuit via applyNightFactor(). */
+  sun!: THREE.DirectionalLight;
+  hemi!: THREE.HemisphereLight;
+
+  /** Ambiance de référence de la map (valeurs de l'arène par défaut,
+   *  surchargées par RomaniarguesLevel) — lue par DayNightCycle (Game). */
+  readonly ambience: LevelAmbience = {
+    exposureDay: 0.95,
+    exposureNight: 0.32,
+    envDay: 1.0,
+    envNight: 0.1,
+    backgroundNight: 0.12,
+    sunDay: { intensity: 2.3, color: new THREE.Color(0xfff1dd) },
+    sunNight: { intensity: 0.12, color: new THREE.Color(0x8fa8ff) },
+    hemiDay: 0.35,
+    hemiNight: 0.08,
+    fogDay: { color: new THREE.Color(0xa9b8c6), near: 55, far: 120 },
+    fogNight: { color: new THREE.Color(0x0b1018), near: 18, far: 55 },
+  };
 
   /**
    * Broadphase spatiale des colliders (grille de cellules XZ, phase 4 perf).
@@ -126,7 +174,7 @@ export class Level {
   }
 
   constructor(
-    scene: THREE.Scene,
+    protected readonly scene: THREE.Scene,
     private readonly assets: GameAssets,
     buildArena = true,
   ) {
@@ -380,5 +428,30 @@ export class Level {
     sun.shadow.bias = -0.0004;
     sun.shadow.normalBias = 0.03;
     scene.add(sun);
+    this.sun = sun;
+    // Lumière hémisphérique (ciel/sol) : même rig que Romaniargues pour
+    // que le cycle jour/nuit pilote un éclairage cohérent sur les deux maps.
+    this.hemi = new THREE.HemisphereLight(0xbfd4ff, 0x35402d, this.ambience.hemiDay);
+    scene.add(this.hemi);
+  }
+
+  /**
+   * Applique le facteur nuit (0 = plein jour, 1 = nuit noire) au rig
+   * d'éclairage de la map : soleil/lune, hémisphère et fog. L'exposition
+   * et l'environnement HDRI sont pilotés par DayNightCycle (Game), qui
+   * possède le renderer et la scène. Aucune nouvelle lumière n'est crée :
+   * le directional light existant sert de soleil le jour et de lune la nuit.
+   */
+  applyNightFactor(f: number): void {
+    const amb = this.ambience;
+    this.sun.intensity = THREE.MathUtils.lerp(amb.sunDay.intensity, amb.sunNight.intensity, f);
+    this.sun.color.copy(amb.sunDay.color).lerp(amb.sunNight.color, f);
+    this.hemi.intensity = THREE.MathUtils.lerp(amb.hemiDay, amb.hemiNight, f);
+    const fog = this.scene.fog;
+    if (fog instanceof THREE.Fog) {
+      fog.color.copy(amb.fogDay.color).lerp(amb.fogNight.color, f);
+      fog.near = THREE.MathUtils.lerp(amb.fogDay.near, amb.fogNight.near, f);
+      fog.far = THREE.MathUtils.lerp(amb.fogDay.far, amb.fogNight.far, f);
+    }
   }
 }

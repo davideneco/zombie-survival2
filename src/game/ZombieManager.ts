@@ -104,6 +104,9 @@ export class ZombieManager {
   private waveActive = false;
   private spawnTimer = 0;
   private params: WaveParams = waveParams(1);
+  /** Bonus de PV appliqué à la création des zombies (nuit : ×1,1 à nuit
+   *  noire) — piloté chaque frame par Game depuis le cycle jour/nuit. */
+  healthBonus = 1;
 
   private readonly proto: THREE.Group | null;
   private readonly clips: THREE.AnimationClip[];
@@ -299,7 +302,7 @@ export class ZombieManager {
       actions,
       current: null,
       state: 'spawning',
-      hp: this.config.health * this.params.healthMul,
+      hp: this.config.health * this.params.healthMul * this.healthBonus,
       spawnTimer: this.config.spawnDuration,
       animVariance: 0.9 + Math.random() * 0.2,
       attackTimer: 0,
@@ -878,6 +881,7 @@ export class ZombieManager {
       nav: this.nav.stats,
       wave: this.wave,
       waveActive: this.waveActive,
+      healthBonus: +this.healthBonus.toFixed(3),
       waveTotal: this.waveTotal,
       spawnedInWave: this.spawnedInWave,
       remaining: this.remainingInWave,

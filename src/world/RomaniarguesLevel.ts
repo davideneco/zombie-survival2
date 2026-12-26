@@ -2,7 +2,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { computeBuildingShell, pointInPolygon, ShellMaterial } from './interiors';
 import * as THREE from 'three/webgpu';
 import { GameAssets, pbrMaterial } from './assets';
-import { Level, LevelBounds, LevelPoint } from './Level';
+import { Level, LevelAmbience, LevelBounds, LevelPoint } from './Level';
 
 interface XY {
   x: number;
@@ -135,6 +135,22 @@ export class RomaniarguesLevel extends Level {
   readonly interiorPoints: { x: number; z: number; y: number }[] = [];
   /** Nombre de bâtiments réellement visitables (debug et tests). */
   detailedBuildingCount = 0;
+
+  /** Ambiance propre à Romaniargues (grand espace ouvert, exposition et
+   *  HDRI plus basses que l'arène) — pilotée par le cycle jour/nuit. */
+  override readonly ambience: LevelAmbience = {
+    exposureDay: 0.82,
+    exposureNight: 0.3,
+    envDay: 0.65,
+    envNight: 0.08,
+    backgroundNight: 0.1,
+    sunDay: { intensity: 1.45, color: new THREE.Color(0xfff1dd) },
+    sunNight: { intensity: 0.1, color: new THREE.Color(0x8fa8ff) },
+    hemiDay: 0.65,
+    hemiNight: 0.1,
+    fogDay: { color: new THREE.Color(0xa9b8c6), near: 140, far: 650 },
+    fogNight: { color: new THREE.Color(0x0b1018), near: 50, far: 260 },
+  };
 
   constructor(scene: THREE.Scene, assets: GameAssets, data: RomaniarguesData) {
     super(scene, assets, false);
@@ -1286,6 +1302,16 @@ export class RomaniarguesLevel extends Level {
     sun.shadow.normalBias = 0.04;
     scene.add(sun);
     scene.add(sun.target);
-    scene.add(new THREE.HemisphereLight(0xbfd4ff, 0x35402d, 0.65));
+    this.sun = sun;
+    this.hemi = new THREE.HemisphereLight(0xbfd4ff, 0x35402d, this.ambience.hemiDay);
+    scene.add(this.hemi);
+  }
+
+  override applyNightFactor(f: number): void {
+    super.applyNightFactor(f);
+    // Réutilise les lampes émissives existantes (aucune nouvelle lumière
+    // dynamique) : elles brillent davantage la nuit. Le jour, la valeur
+    // historique (1,6) est conservée.
+    this.lampMaterial.emissiveIntensity = THREE.MathUtils.lerp(1.6, 2.8, f);
   }
 }
