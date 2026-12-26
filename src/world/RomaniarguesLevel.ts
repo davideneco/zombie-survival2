@@ -44,6 +44,9 @@ interface TreeRecord extends XY {
   kind: string;
 }
 
+/** Buckets de fusion du bâti + un matériau dédié au détail des rues. */
+type DetailMaterial = ShellMaterial | 'street';
+
 export interface RomaniarguesData {
   format: string;
   metadata: {
@@ -122,6 +125,8 @@ export class RomaniarguesLevel extends Level {
   private readonly frameMaterial: THREE.MeshStandardMaterial;
   private readonly furnitureMaterial: THREE.MeshStandardMaterial;
   private readonly lampMaterial: THREE.MeshStandardMaterial;
+  /** Pierres des cairns et peinture de marquage au sol (détail des rues). */
+  private readonly streetMaterial: THREE.MeshStandardMaterial;
   /** Sols des bâtiments visitables (le joueur marche dessus, pas sur le MNT). */
   readonly interiorFloors: { polygon: [number, number][]; floorY: number; minX: number; maxX: number; minZ: number; maxZ: number }[] = [];
   /** Portes générées (tests, mobilier, futur audio). */
@@ -187,6 +192,7 @@ export class RomaniarguesLevel extends Level {
       emissiveIntensity: 1.6,
       roughness: 0.4,
     });
+    this.streetMaterial = new THREE.MeshStandardMaterial({ color: 0xa39d90, roughness: 0.95, metalness: 0.02 });
 
     this.prepareTerrain();
     this.start.y = this.getGroundHeight(this.start.x, this.start.z);
@@ -498,7 +504,7 @@ export class RomaniarguesLevel extends Level {
   }
 
   private buildBuildings(): void {
-    const buckets: Record<ShellMaterial, THREE.BufferGeometry[]> = {
+    const buckets: Record<DetailMaterial, THREE.BufferGeometry[]> = {
       facade: [],
       interior: [],
       floor: [],
@@ -506,6 +512,7 @@ export class RomaniarguesLevel extends Level {
       frame: [],
       furniture: [],
       lamp: [],
+      street: [],
     };
     for (const building of this.data.buildings) {
       // Sur une pente, le volume descend jusqu'au point bas de l'emprise :
@@ -539,7 +546,7 @@ export class RomaniarguesLevel extends Level {
 
       if (shell && shell.floor) {
         this.detailedBuildingCount += 1;
-        for (const key of Object.keys(buckets) as ShellMaterial[]) {
+        for (const key of Object.keys(shell.geometries) as ShellMaterial[]) {
           buckets[key].push(...shell.geometries[key]);
         }
         this.colliders.push(...shell.colliders);
@@ -561,8 +568,12 @@ export class RomaniarguesLevel extends Level {
       this.colliders.push(new THREE.Box3().setFromObject(mesh));
     }
 
+    // Détail des rues : mobilier urbain dans les mêmes buckets, fusionné
+    // avec le bâti (un seul draw call de plus, pour le matériau `street`).
+    this.buildStreetDetail(buckets);
+
     // Fusion par matériau : toute la map tient en quelques draw calls.
-    const materials: Record<ShellMaterial, THREE.Material> = {
+    const materials: Record<DetailMaterial, THREE.Material> = {
       facade: this.wallMaterial,
       interior: this.interiorMaterial,
       floor: this.floorMaterial,
@@ -570,8 +581,9 @@ export class RomaniarguesLevel extends Level {
       frame: this.frameMaterial,
       furniture: this.furnitureMaterial,
       lamp: this.lampMaterial,
+      street: this.streetMaterial,
     };
-    for (const key of Object.keys(buckets) as ShellMaterial[]) {
+    for (const key of Object.keys(buckets) as DetailMaterial[]) {
       const geometries = buckets[key];
       if (geometries.length === 0) continue;
       const merged = mergeGeometries(geometries, false);
@@ -583,6 +595,509 @@ export class RomaniarguesLevel extends Level {
       mesh.name = `batiments-${key}`;
       this.group.add(mesh);
       this.shootables.push(mesh);
+    }
+  }
+
+  /**
+   * Détail des rues (phase 6) : mobilier urbain procédural **déterministe**
+   * (hash à graine fixe, aucun Math.random), fusionné dans les buckets du
+   * bâti — un seul draw call supplémentaire (matériau `street`).
+   *
+   * Placement guidé par les données OSM (routes, bâtiments) et les portes
+   * générées : poteaux et clôtures le long des routes, bancs, boîtes aux
+   * lettres, tas de bois et tonneaux autour des bâtiments, cairns dans les
+   * champs, plaques d'égout et marquage au sol sur les chaussées.
+   *
+   * Colliders uniquement pour ce qui bloque vraiment (poteaux, barrières
+   * pleines, bancs, tonneaux, tas de bois) ; jamais dans l'axe d'une porte,
+   * sur la chaussée, ni près du départ/des spawns/des pickups — la
+   * navigation A* et le franchissement des portes restent libres. Le
+   * marquage au sol n'a aucun collider.
+   */
+  private buildStreetDetail(buckets: Record<DetailMaterial, THREE.BufferGeometry[]>): void {
+    let h = 0;
+    const rnd = (): number => {
+      const x = Math.sin(h * 127.1 + 311.7) * 43758.5453;
+      h += 1;
+      return x - Math.floor(x);
+    };
+
+    // --- Helpers géométriques ------------------------------------------------
+    const distToSegment = (px: number, pz: number, ax: number, az: number, bx: number, bz: number): number => {
+      const dx = bx - ax;
+      const dz = bz - az;
+      const len2 = dx * dx + dz * dz;
+      const t = len2 > 1e-9 ? Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / len2)) : 0;
+      return Math.hypot(px - (ax + dx * t), pz - (az + dz * t));
+    };
+
+    // AABB des emprises pour rejeter vite avant le test point-dans-polygone.
+    const buildingBoxes = this.data.buildings.map((b) => {
+      const xs = b.polygon.map((p) => p[0]);
+      const zs = b.polygon.map((p) => p[1]);
+      return {
+        polygon: b.polygon,
+        minX: Math.min(...xs) - 1.5,
+        maxX: Math.max(...xs) + 1.5,
+        minZ: Math.min(...zs) - 1.5,
+        maxZ: Math.max(...zs) + 1.5,
+      };
+    });
+    const insideBuilding = (x: number, z: number, margin: number): boolean => {
+      for (const box of buildingBoxes) {
+        if (x < box.minX - margin || x > box.maxX + margin || z < box.minZ - margin || z > box.maxZ + margin) continue;
+        if (pointInPolygon(x, z, box.polygon)) return true;
+        if (
+          margin > 0 &&
+          (pointInPolygon(x + margin, z, box.polygon) ||
+            pointInPolygon(x - margin, z, box.polygon) ||
+            pointInPolygon(x, z + margin, box.polygon) ||
+            pointInPolygon(x, z - margin, box.polygon))
+        ) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    /** Distance au bord de chaussée le plus proche (négatif = sur la route). */
+    const roadClearance = (x: number, z: number): number => {
+      let best = Infinity;
+      for (const road of this.data.roads) {
+        const half = road.width / 2;
+        const pts = road.points;
+        for (let i = 0; i < pts.length - 1; i++) {
+          const d = distToSegment(x, z, pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1]) - half;
+          if (d < best) best = d;
+        }
+      }
+      return best;
+    };
+    const waterClearance = (x: number, z: number): number => {
+      let best = Infinity;
+      for (const line of this.data.lines) {
+        if (line.kind !== 'water') continue;
+        const pts = line.points;
+        for (let i = 0; i < pts.length - 1; i++) {
+          const d = distToSegment(x, z, pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1]);
+          if (d < best) best = d;
+        }
+      }
+      return best;
+    };
+
+    // Repère de chaque porte : normale sortante (ox, oz) et direction du mur
+    // (sx, sz). La sortante est celle dont le point déporté est dehors.
+    const doorFrames = this.doors.map((door) => {
+      const sx = Math.cos(door.angle);
+      const sz = -Math.sin(door.angle);
+      let ox = -sz;
+      let oz = sx;
+      if (insideBuilding(door.x + ox * 0.8, door.z + oz * 0.8, 0)) {
+        ox = -ox;
+        oz = -oz;
+      }
+      return { x: door.x, z: door.z, ox, oz, sx, sz, width: door.width };
+    });
+
+    // --- Validation de placement ----------------------------------------------
+    interface Rule {
+      collider: boolean;
+      roadMargin: number;
+      doorDist: number;
+      doorAxis: number;
+      spacing: number;
+      slope: number;
+    }
+    const COLLIDER_RULE: Rule = { collider: true, roadMargin: 0.25, doorDist: 3.2, doorAxis: 1.9, spacing: 1.6, slope: 0.45 };
+    const placed: { x: number; z: number }[] = [];
+    const interestPoints = [this.start, ...this.spawns, ...this.pickups];
+    /** Valide la position et renvoie le Y de pose (point bas), ou null. */
+    const canPlace = (x: number, z: number, rule: Rule): number | null => {
+      const b = this.mapBounds;
+      if (x < b.minX + 2 || x > b.maxX - 2 || z < b.minZ + 2 || z > b.maxZ - 2) return null;
+      if (insideBuilding(x, z, 0.6)) return null;
+      if (roadClearance(x, z) < rule.roadMargin) return null;
+      if (waterClearance(x, z) < 1.2) return null;
+      for (const d of doorFrames) {
+        const dx = x - d.x;
+        const dz = z - d.z;
+        if (Math.hypot(dx, dz) < rule.doorDist) return null;
+        // Couloir de porte : devant l'ouverture (< 9 m), l'axe reste libre.
+        const along = dx * d.ox + dz * d.oz;
+        const perp = Math.abs(dx * d.sx + dz * d.sz);
+        if (along > -1.5 && along < 9 && perp < rule.doorAxis) return null;
+      }
+      const pointDist = rule.collider ? 2.5 : 1.2;
+      for (const p of interestPoints) {
+        if (Math.hypot(x - p.x, z - p.z) < pointDist) return null;
+      }
+      if (rule.collider) {
+        for (const t of this.data.trees) {
+          if (Math.hypot(x - t.x, z - t.z) < 0.9) return null;
+        }
+      }
+      for (const p of placed) {
+        if (Math.hypot(x - p.x, z - p.z) < rule.spacing) return null;
+      }
+      const g0 = this.getGroundHeight(x, z);
+      let min = g0;
+      let max = g0;
+      for (const [ox, oz] of [
+        [0.5, 0],
+        [-0.5, 0],
+        [0, 0.5],
+        [0, -0.5],
+      ] as const) {
+        const g = this.getGroundHeight(x + ox, z + oz);
+        if (g < min) min = g;
+        if (g > max) max = g;
+      }
+      if (max - min > rule.slope) return null;
+      placed.push({ x, z });
+      return min;
+    };
+
+    // --- Helpers de géométrie (indexées, attributs identiques aux buckets) ----
+    const pushGeometry = (material: DetailMaterial, geometry: THREE.BufferGeometry, collide: boolean): void => {
+      buckets[material].push(geometry);
+      if (collide) {
+        this.colliders.push(
+          new THREE.Box3().setFromBufferAttribute(geometry.getAttribute('position') as THREE.BufferAttribute),
+        );
+      }
+    };
+    const pushBox = (
+      material: DetailMaterial,
+      w: number,
+      height: number,
+      d: number,
+      cx: number,
+      cy: number,
+      cz: number,
+      angle: number,
+      collide: boolean,
+    ): void => {
+      const geometry = new THREE.BoxGeometry(w, height, d);
+      if (angle !== 0) geometry.rotateY(angle);
+      geometry.translate(cx, cy + height / 2, cz);
+      pushGeometry(material, geometry, collide);
+    };
+    const pushCylinder = (
+      material: DetailMaterial,
+      radius: number,
+      height: number,
+      segments: number,
+      cx: number,
+      cy: number,
+      cz: number,
+      collide: boolean,
+    ): void => {
+      const geometry = new THREE.CylinderGeometry(radius, radius, height, segments);
+      geometry.translate(cx, cy + height / 2, cz);
+      pushGeometry(material, geometry, collide);
+    };
+    /** Collider seul (boîte orientée → AABB), sans géométrie rendue. */
+    const pushCollider = (w: number, height: number, d: number, cx: number, cy: number, cz: number, angle: number): void => {
+      const geometry = new THREE.BoxGeometry(w, height, d);
+      if (angle !== 0) geometry.rotateY(angle);
+      geometry.translate(cx, cy + height / 2, cz);
+      this.colliders.push(
+        new THREE.Box3().setFromBufferAttribute(geometry.getAttribute('position') as THREE.BufferAttribute),
+      );
+      geometry.dispose();
+    };
+
+    // --- Échantillonnage des polylignes de route -------------------------------
+    const roadPaths = this.data.roads
+      .filter((road) => road.points.length >= 2)
+      .map((road) => {
+        const cum: number[] = [0];
+        for (let i = 0; i < road.points.length - 1; i++) {
+          const a = road.points[i];
+          const b = road.points[i + 1];
+          cum.push(cum[i] + Math.hypot(b[0] - a[0], b[1] - a[1]));
+        }
+        return { road, cum, total: cum[cum.length - 1] };
+      });
+    const sampleRoad = (path: (typeof roadPaths)[number], s: number) => {
+      const pts = path.road.points;
+      const clamped = Math.max(0, Math.min(s, path.total - 0.01));
+      let i = 0;
+      while (i < path.cum.length - 2 && path.cum[i + 1] <= clamped) i++;
+      const a = pts[i];
+      const b = pts[i + 1];
+      const segLen = Math.max(1e-6, path.cum[i + 1] - path.cum[i]);
+      const t = (clamped - path.cum[i]) / segLen;
+      return {
+        x: a[0] + (b[0] - a[0]) * t,
+        z: a[1] + (b[1] - a[1]) * t,
+        dx: (b[0] - a[0]) / segLen,
+        dz: (b[1] - a[1]) / segLen,
+      };
+    };
+
+    // --- 1) Poteaux le long des routes (hors chemins de terre) -----------------
+    let poles = 0;
+    for (const path of roadPaths) {
+      if (path.road.highway === 'track' || poles >= 150) continue;
+      let side = rnd() > 0.5 ? 1 : -1;
+      for (let s = rnd() * 18; s < path.total - 2 && poles < 150; s += 18) {
+        const p = sampleRoad(path, s);
+        const off = path.road.width / 2 + 1.15;
+        const x = p.x + -p.dz * side * off;
+        const z = p.z + p.dx * side * off;
+        side = -side;
+        const y = canPlace(x, z, COLLIDER_RULE);
+        if (y === null) continue;
+        pushCylinder('frame', 0.1, 4.2, 6, x, y - 0.05, z, true);
+        if (rnd() > 0.55) {
+          // Traverse perpendiculaire à la route, sans collider.
+          pushBox('frame', 1.1, 0.08, 0.08, x, y + 3.9, z, Math.atan2(-p.dx, -p.dz), false);
+        }
+        poles += 1;
+      }
+    }
+
+    // --- 2) Clôtures basses pleines le long des chemins de terre ---------------
+    let fenceSegments = 0;
+    for (const path of roadPaths) {
+      if (path.road.highway !== 'track' || path.total < 12) continue;
+      const runs = 2 + (rnd() > 0.5 ? 1 : 0);
+      for (let r = 0; r < runs && fenceSegments < 140; r++) {
+        const startS = 4 + rnd() * Math.max(1, path.total - 16);
+        const count = 3 + Math.floor(rnd() * 3);
+        const side = rnd() > 0.5 ? 1 : -1;
+        for (let k = 0; k < count && fenceSegments < 140; k++) {
+          const p = sampleRoad(path, startS + k * 2.25);
+          const off = path.road.width / 2 + 0.75;
+          const x = p.x + -p.dz * side * off;
+          const z = p.z + p.dx * side * off;
+          const y = canPlace(x, z, COLLIDER_RULE);
+          if (y === null) continue;
+          const angle = Math.atan2(-p.dz, p.dx); // X aligné sur la route
+          const ex = Math.cos(angle);
+          const ez = -Math.sin(angle);
+          // Panneau plein + deux poteaux (clôture rurale en planches).
+          pushBox('frame', 2.0, 0.82, 0.05, x, y + 0.14, z, angle, false);
+          pushBox('frame', 0.09, 1.0, 0.09, x - ex * 0.95, y - 0.05, z - ez * 0.95, angle, false);
+          pushBox('frame', 0.09, 1.0, 0.09, x + ex * 0.95, y - 0.05, z + ez * 0.95, angle, false);
+          pushCollider(2.0, 1.0, 0.14, x, y - 0.05, z, angle);
+          fenceSegments += 1;
+        }
+      }
+    }
+
+    // --- 3) Bancs près des portes (à côté, jamais dans l'axe) ------------------
+    // Plusieurs configurations essayées par porte : côté, distance, recul.
+    let benches = 0;
+    for (const d of doorFrames) {
+      if (benches >= 40) break;
+      if (rnd() < 0.35) continue;
+      const sideSign = rnd() > 0.5 ? 1 : -1;
+      const outBase = 3.0 + rnd() * 1.6;
+      const sideBase = 2.3 + rnd() * 1.2;
+      let placedBench = false;
+      for (const sideMul of [1, -1]) {
+        if (placedBench) break;
+        for (const outAdd of [0, 1.6]) {
+          if (placedBench) break;
+          const outDist = outBase + outAdd;
+          const sideDist = sideBase * sideSign * sideMul;
+          const x = d.x + d.ox * outDist + d.sx * sideDist;
+          const z = d.z + d.oz * outDist + d.sz * sideDist;
+          const y = canPlace(x, z, { collider: true, roadMargin: 0.2, doorDist: 2.6, doorAxis: 2.0, spacing: 1.8, slope: 0.35 });
+          if (y === null) continue;
+          const angle = Math.atan2(-d.sz, d.sx); // longueur du banc le long du mur
+          const ex = Math.cos(angle);
+          const ez = -Math.sin(angle);
+          pushBox('furniture', 1.5, 0.07, 0.42, x, y + 0.42, z, angle, false); // assise
+          pushBox('furniture', 1.5, 0.35, 0.05, x - d.ox * 0.19, y + 0.49, z - d.oz * 0.19, angle, false); // dossier
+          pushBox('furniture', 0.07, 0.42, 0.38, x - ex * 0.6, y, z - ez * 0.6, angle, false); // pieds
+          pushBox('furniture', 0.07, 0.42, 0.38, x + ex * 0.6, y, z + ez * 0.6, angle, false);
+          pushCollider(1.5, 0.85, 0.5, x, y, z, angle);
+          benches += 1;
+          placedBench = true;
+        }
+      }
+    }
+
+    // --- 4) Boîtes aux lettres (côté opposé au lampadaire, sans collider) ------
+    let mailboxes = 0;
+    for (const d of doorFrames) {
+      if (mailboxes >= 41) break;
+      if (rnd() < 0.25) continue;
+      const x = d.x - d.sx * (d.width / 2 + 0.5) + d.ox * 0.7;
+      const z = d.z - d.sz * (d.width / 2 + 0.5) + d.oz * 0.7;
+      const y = canPlace(x, z, { collider: false, roadMargin: 0.15, doorDist: 1.0, doorAxis: 1.0, spacing: 0.9, slope: 0.5 });
+      if (y === null) continue;
+      pushBox('frame', 0.05, 0.95, 0.05, x, y - 0.03, z, 0, false);
+      pushBox('frame', 0.3, 0.24, 0.24, x, y + 0.92, z, 0, false);
+      mailboxes += 1;
+    }
+
+    // --- 5) Tas de bois et 6) tonneaux adossés aux bâtiments -------------------
+    let woodpiles = 0;
+    let barrels = 0;
+    for (const b of this.data.buildings) {
+      const pts = b.polygon;
+      if (pts.length < 3) continue;
+      // Arêtes candidates dans un ordre déterministe (départ aléatoire figé) :
+      // on essaie toutes les arêtes jusqu'à en trouver une valide.
+      const edgeAt = (i: number) => {
+        const a = pts[i % pts.length];
+        const c = pts[(i + 1) % pts.length];
+        const dx = c[0] - a[0];
+        const dz = c[1] - a[1];
+        const len = Math.hypot(dx, dz);
+        if (len < 1.6) return null;
+        let ox = -dz / len;
+        let oz = dx / len;
+        const mx = (a[0] + c[0]) / 2;
+        const mz = (a[1] + c[1]) / 2;
+        if (pointInPolygon(mx + ox * 0.8, mz + oz * 0.8, pts)) {
+          ox = -ox;
+          oz = -oz;
+        }
+        return { mx, mz, dx: dx / len, dz: dz / len, ox, oz };
+      };
+      const startIdx = Math.floor(rnd() * pts.length);
+      if (woodpiles < 30 && rnd() > 0.4) {
+        for (let e = 0; e < pts.length && woodpiles < 30; e++) {
+          const edge = edgeAt(startIdx + e);
+          if (!edge) continue;
+          const x = edge.mx + edge.ox * 0.85;
+          const z = edge.mz + edge.oz * 0.85;
+          const y = canPlace(x, z, COLLIDER_RULE);
+          if (y === null) continue;
+          const angle = Math.atan2(-edge.dz, edge.dx);
+          let ly = y;
+          for (const count of [3, 2, 1]) {
+            for (let k = 0; k < count; k++) {
+              const off = (k - (count - 1) / 2) * 0.16;
+              pushBox('furniture', 0.8, 0.14, 0.14, x + edge.ox * off, ly, z + edge.oz * off, angle, false);
+            }
+            ly += 0.14;
+          }
+          pushCollider(0.9, 0.46, 0.55, x, y, z, angle);
+          woodpiles += 1;
+          break;
+        }
+      }
+      if (barrels < 40 && rnd() > 0.45) {
+        const count = 2 + Math.floor(rnd() * 2);
+        for (let e = 0; e < pts.length && barrels < 40; e++) {
+          const edge = edgeAt(startIdx + e);
+          if (!edge) continue;
+          let placedAny = false;
+          for (let k = 0; k < count && barrels < 40; k++) {
+            const along = (k - (count - 1) / 2) * 0.75;
+            const x = edge.mx + edge.ox * 0.8 + edge.dx * along;
+            const z = edge.mz + edge.oz * 0.8 + edge.dz * along;
+            const y = canPlace(x, z, COLLIDER_RULE);
+            if (y === null) continue;
+            pushCylinder('furniture', 0.27, 0.82, 8, x, y - 0.04, z, true);
+            barrels += 1;
+            placedAny = true;
+          }
+          if (placedAny) break;
+        }
+      }
+    }
+
+    // --- 7) Cairns de pierres dans les champs (sans collider) ------------------
+    let cairns = 0;
+    const bounds = this.mapBounds;
+    for (let gx = bounds.minX + 25; gx <= bounds.maxX - 25 && cairns < 100; gx += 36) {
+      for (let gz = bounds.minZ + 25; gz <= bounds.maxZ - 25 && cairns < 100; gz += 36) {
+        const x = gx + (rnd() - 0.5) * 26;
+        const z = gz + (rnd() - 0.5) * 26;
+        if (rnd() < 0.35) continue;
+        const y = canPlace(x, z, { collider: false, roadMargin: 1.2, doorDist: 2.5, doorAxis: 1.5, spacing: 2.5, slope: 0.6 });
+        if (y === null) continue;
+        const stones = 3 + Math.floor(rnd() * 3);
+        let sy = y - 0.03;
+        let radius = 0.24 + rnd() * 0.08;
+        for (let k = 0; k < stones; k++) {
+          const geometry = new THREE.SphereGeometry(radius, 6, 4);
+          geometry.scale(1, 0.65, 1);
+          geometry.translate(x + (rnd() - 0.5) * 0.08, sy + radius * 0.55, z + (rnd() - 0.5) * 0.08);
+          buckets.street.push(geometry);
+          sy += radius * 0.9;
+          radius *= 0.72;
+        }
+        cairns += 1;
+      }
+    }
+
+    // --- 8) Plaques d'égout sur les chaussées (sans collider) ------------------
+    let manholes = 0;
+    for (const path of roadPaths) {
+      if (path.road.highway === 'track' || manholes >= 130) continue;
+      for (let s = rnd() * 20; s < path.total - 2 && manholes < 130; s += 20) {
+        const p = sampleRoad(path, s);
+        const off = (rnd() - 0.5) * Math.max(0.5, path.road.width - 1.4);
+        const x = p.x + -p.dz * off;
+        const z = p.z + p.dx * off;
+        if (insideBuilding(x, z, 0.3)) continue;
+        let tooClose = false;
+        for (const q of placed) {
+          if (Math.hypot(x - q.x, z - q.z) < 1.0) {
+            tooClose = true;
+            break;
+          }
+        }
+        if (tooClose) continue;
+        const g0 = this.getGroundHeight(x, z);
+        let min = g0;
+        let max = g0;
+        for (const [ox, oz] of [
+          [0.4, 0],
+          [-0.4, 0],
+          [0, 0.4],
+          [0, -0.4],
+        ] as const) {
+          const g = this.getGroundHeight(x + ox, z + oz);
+          if (g < min) min = g;
+          if (g > max) max = g;
+        }
+        if (max - min > 0.15) continue;
+        const geometry = new THREE.CylinderGeometry(0.32, 0.32, 0.035, 10);
+        geometry.translate(x, max + 0.09, z);
+        buckets.frame.push(geometry);
+        placed.push({ x, z });
+        manholes += 1;
+      }
+    }
+
+    // --- 9) Marquage au sol : ligne discontinue axiale (sans collider) ---------
+    let dashes = 0;
+    const center = this.data.targetCenter;
+    for (const path of roadPaths) {
+      const highway = path.road.highway;
+      if (highway !== 'secondary' && highway !== 'unclassified') continue;
+      const maxDist = highway === 'secondary' ? 320 : 170;
+      for (let s = 3; s < path.total - 3 && dashes < 420; s += 6) {
+        const p = sampleRoad(path, s);
+        if (Math.hypot(p.x - center.x, p.z - center.z) > maxDist) continue;
+        if (insideBuilding(p.x, p.z, 0.2)) continue;
+        let tooClose = false;
+        for (const q of placed) {
+          if (Math.hypot(p.x - q.x, p.z - q.z) < 1.5) {
+            tooClose = true;
+            break;
+          }
+        }
+        if (tooClose) continue;
+        const half = 1.3;
+        const ga = this.getGroundHeight(p.x - p.dx * half, p.z - p.dz * half);
+        const gb = this.getGroundHeight(p.x + p.dx * half, p.z + p.dz * half);
+        const gc = this.getGroundHeight(p.x, p.z);
+        const max = Math.max(ga, gb, gc);
+        if (max - Math.min(ga, gb, gc) > 0.22) continue;
+        pushBox('street', 2.6, 0.02, 0.13, p.x, max + 0.085, p.z, Math.atan2(-p.dz, p.dx), false);
+        dashes += 1;
+      }
     }
   }
 

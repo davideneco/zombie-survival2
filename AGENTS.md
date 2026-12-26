@@ -104,7 +104,9 @@ Dossier : `D:\AI\Jeux FPS realiste`. **Répondre à l'utilisateur en français.*
   et colliders ; MNT suréchantillonné 129² avec plate-forme par bâtiment ;
   `getGroundHeight` tient compte des planchers. 41/47 bâtiments visitables,
   test `node tests/interiors.cjs` (7/7 : dont traversée de porte à pied).
-  Restent : mobilier intérieur, détail des rues, éclairage, perf (340k tris).
+  Détail des rues livré : `buildStreetDetail()` dans `RomaniarguesLevel.ts`
+  (mobilier urbain procédural déterministe fusionné, +1 draw call, 279k → 361k
+  tris menu caméra fixe). Restent : mobilier intérieur dense, éclairage, perf.
 - 🟡 Phase 6 : **prototype Romaniargues 800 × 800 m jouable et sélectionnable**
   (47 bâtiments OSM ODbL, MNT IGN, routes, spawns, pickups, collisions terrain) ;
   l’arène historique reste la map par défaut. Restent à faire : intérieurs et

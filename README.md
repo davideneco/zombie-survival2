@@ -358,6 +358,23 @@ Romaniargues 255 → 229 draw calls, 437k → 279k triangles. Restes à faire : 
 mapping `instanceId` → drone), LOD des zombies (24k tris × 3 passages chacun,
 10 vivants max en fin de vague), résolution du MNT (129² = 32,8k tris).
 
+## Détail des rues (phase 6)
+
+`RomaniarguesLevel.buildStreetDetail()` ajoute du mobilier urbain **procédural
+déterministe** (hash à graine fixe, aucun `Math.random`) guidé par les données OSM
+(routes, bâtiments) et les portes générées : poteaux avec traverses le long des
+routes, clôtures basses pleines le long des chemins, bancs, boîtes aux lettres,
+tas de bois et tonneaux adossés aux bâtiments, cairns de pierres dans les champs,
+plaques d'égout et marquage au sol (ligne discontinue) sur les chaussées. Tout est
+fusionné dans les buckets de matériaux du bâti (`mergeGeometries`) : un seul
+draw call supplémentaire (matériau `street` : pierres + peinture).
+
+Colliders uniquement pour ce qui bloque vraiment (poteaux, clôtures, bancs,
+tonneaux, tas de bois) ; jamais dans l'axe d'une porte, sur la chaussée ni près
+des spawns/pickups — les tests `nav` et `interiors` restent verts. Mesures
+(menu, caméra fixe) : Romaniargues **229 → 231 draw calls, 279k → 361k triangles**
+(+32,7k tris de scène, ×3 passages). Captures : `.cache/shots/street-*.png`.
+
 ## Pistes d'évolution
 
 - Autres armes via le système data-driven (pistolet, shotgun, DMR…) —
