@@ -236,12 +236,27 @@ export class Game {
     if (coopParam === 'host' || coopParam === 'join') {
       try {
         const serverParam = urlParams.get('server');
+        // Nombre d'essais de reconnexion configurable par ?coopRetryMax=
+        // (défaut 10 dans Coop.ts ; backoff 0,5 s → 8 s plafonné).
+        const retryParam = urlParams.get('coopRetryMax');
         this.coop = new CoopSession({
           role: coopParam === 'host' ? 'host' : 'client',
           sessionId: urlParams.get('coopSession') ?? 'default',
           name:
             urlParams.get('coopName') ?? (coopParam === 'host' ? 'Hôte' : 'Coéquipier'),
           serverUrl: serverParam === null ? null : serverParam.trim() || DEFAULT_COOP_SERVER_URL,
+          reconnect: {
+            maxAttempts:
+              retryParam === null ? undefined : Math.max(0, Math.floor(Number(retryParam)) || 0),
+          },
+          // Réplication visuelle skinnée (phase 8 robustesse) : le client
+          // clone le MÊME GLB que l'hôte — prototype, clips et config du
+          // zombie principal — et rejoue les états reçus.
+          zombieVisual: {
+            proto: assets.models[ZOMBIES.infected.modelKey] ?? null,
+            clips: assets.animations[ZOMBIES.infected.modelKey] ?? [],
+            config: ZOMBIES.infected,
+          },
           scene: this.scene,
           callbacks: {
             getLocalState: () => ({
@@ -272,9 +287,23 @@ export class Game {
             onScore: (points) => this.addScore(points),
             onPeerJoin: (name) => this.hud.coopNotice(`Coéquipier connecté : ${name}`),
             onPeerLeave: () => this.hud.coopNotice('Coéquipier déconnecté'),
+            // Reconnexion automatique (WebSocket uniquement) : indicateur
+            // HUD persistant « reconnexion… » pendant le backoff.
+            onReconnecting: (attempt, delayMs) =>
+              this.hud.coopStatus(
+                `Reconnexion… essai ${attempt} (dans ${Math.round(delayMs / 100) / 10} s)`,
+              ),
+            onReconnected: () => {
+              this.hud.coopStatus(null);
+              this.hud.coopNotice('Connexion rétablie');
+            },
+            onReconnectFailed: (reason) => {
+              this.hud.coopStatus(null);
+              this.hud.coopNotice(`Connexion perdue : ${reason}`);
+            },
           },
         });
-        // Les capsules répliquées rejoignent le groupe de zombies local :
+        // Les zombies répliqués rejoignent le groupe de zombies local :
         // le raycast cosmétique du client s'arrête dessus (impact, traceur)
         // SANS dégâts locaux — findHit ne reconnaît pas les répliques,
         // l'hôte reste autoritaire. Côté hôte ce groupe est vide.

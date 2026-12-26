@@ -15,6 +15,11 @@
 //   une déconnexion intempestive (fermeture de socket, heartbeat ou timeout)
 //   produit un **`bye` synthétisé** au nom du joueur parti, que le client
 //   restant traite exactement comme un `bye` natif ;
+// - **reprise de session** (robustesse co-op) : un client qui se reconnecte
+//   avec `?resume=<ancienId>` récupère **le même identifiant** si possible —
+//   soit en remplaçant proprement sa vieille connexion encore ouverte (pas de
+//   fantôme, pas de double avatar), soit en ressuscitant son identifiant
+//   laissé dans le « cimetière » du salon pendant `resumeWindowMs` ;
 // - **heartbeat ping/pong** (le navigateur répond aux pings tout seul) et
 //   **timeout applicatif** sur un client devenu muet.
 //
@@ -49,17 +54,22 @@ const PONGS_MANQUS_MAX = 3;
  *  (non apparié) ou un state toutes les 100 ms (apparié) ; la marge couvre
  *  les blocages longs du thread principal (compilation de shaders, etc.). */
 const CLIENT_TIMEOUT_MS = 30000;
+/** Fenêtre de reprise (ms) : un identifiant libéré reste « ressuscitable»
+ *  pendant ce délai (reconnexion automatique du client, backoff 0,5→8 s).
+ *  Au-delà, la prochaine connexion reçoit un identifiant neuf. */
+const RESUME_WINDOW_MS = 60000;
 /** Taille maximale d'un message (les snapshots de zombies sont petits). */
 const MAX_PAYLOAD = 1024 * 1024;
 
 /**
  * Crée le serveur co-op (sans l'écouter) — exporté pour les tests, qui
  * l'utilisent sur un port éphémère puis le referment.
- * Options : { port, heartbeatMs, clientTimeoutMs, silent }.
+ * Options : { port, heartbeatMs, clientTimeoutMs, resumeWindowMs, silent }.
  */
 export function createCoopServer(options = {}) {
   const heartbeatMs = options.heartbeatMs ?? HEARTBEAT_MS;
   const clientTimeoutMs = options.clientTimeoutMs ?? CLIENT_TIMEOUT_MS;
+  const resumeWindowMs = options.resumeWindowMs ?? RESUME_WINDOW_MS;
   const silent = options.silent ?? false;
   const log = (...a) => {
     if (!silent) console.log('[coop]', ...a);
@@ -67,6 +77,11 @@ export function createCoopServer(options = {}) {
 
   /** Salons : sessionId -> Map<playerId, connexion>. */
   const rooms = new Map();
+  /** Cimetière des identifiants libérés : sessionId -> Map<playerId,
+   *  { name, role, leftAt }>. Permet la reprise de session (même identifiant)
+   *  pendant resumeWindowMs ; les entrées expirées sont purgées périodiquement.
+   *  Ces entrées ne comptent PAS dans la jauge des 2 joueurs (slot libre). */
+  const recentlyLeft = new Map();
   let nextPlayerNumber = 1;
   /** Compteurs de debug (tests headless). */
   const stats = {
@@ -76,6 +91,8 @@ export function createCoopServer(options = {}) {
     pongsReceived: 0,
     timeouts: 0,
     rejected: 0,
+    resumed: 0, // identifiants ressuscités depuis le cimetière
+    replaced: 0, // vieilles connexions remplacées proprement (même id)
   };
 
   // Petit serveur HTTP : répondeur de santé sur `/` + attache du WebSocket.
@@ -95,22 +112,69 @@ export function createCoopServer(options = {}) {
     const sessionId = (url.searchParams.get('session') || 'default').slice(0, 64);
     const name = (url.searchParams.get('name') || 'Joueur').slice(0, 32);
     const role = url.searchParams.get('role') === 'host' ? 'host' : 'client';
+    /** Reprise de session : identifiant que le client réclame (reconnexion). */
+    const resumeId = (url.searchParams.get('resume') || '').slice(0, 64);
 
     let room = rooms.get(sessionId);
     if (!room) {
       room = new Map();
       rooms.set(sessionId, room);
     }
-    if (room.size >= MAX_JOUEURS_PAR_SALON) {
-      stats.rejected++;
-      log(`[!] salon « ${sessionId} » complet — ${name} refusé`);
-      ws.send(JSON.stringify({ t: 'rejected', reason: 'Session complète (2 joueurs maximum)' }));
-      ws.close();
-      return;
+    let graveyard = recentlyLeft.get(sessionId);
+    if (!graveyard) {
+      graveyard = new Map();
+      recentlyLeft.set(sessionId, graveyard);
     }
 
-    // Attribution de l'identifiant joueur par le serveur.
-    const id = `p${nextPlayerNumber++}`;
+    // --- Reprise de session : récupérer le MÊME identifiant si possible ---
+    let id = null;
+    if (resumeId) {
+      const old = room.get(resumeId);
+      if (old) {
+        // Vieille connexion encore ouverte (coupure pas encore détectée côté
+        // serveur) : remplacement propre — même id, aucun « bye » synthétisé,
+        // aucun fantôme chez le pair. L'ancienne socket reçoit « replaced »
+        // pour ne pas tenter de reconnexion à son tour.
+        old.replaced = true;
+        stats.replaced++;
+        sendTo(old, { t: 'replaced' });
+        try {
+          old.ws.close();
+        } catch {
+          /* déjà fermée */
+        }
+        room.delete(resumeId);
+        id = resumeId;
+        log(`[r] ${name} remplace sa vieille connexion ${resumeId} dans « ${sessionId} »`);
+      } else {
+        const left = graveyard.get(resumeId);
+        if (left && Date.now() - left.leftAt <= resumeWindowMs) {
+          // Identifiant libéré récemment : ressuscité si le salon a de la place.
+          if (room.size >= MAX_JOUEURS_PAR_SALON) {
+            stats.rejected++;
+            log(`[!] salon « ${sessionId} » complet — reprise de ${name} (${resumeId}) refusée`);
+            ws.send(JSON.stringify({ t: 'rejected', reason: 'Session complète (2 joueurs maximum)' }));
+            ws.close();
+            return;
+          }
+          graveyard.delete(resumeId);
+          id = resumeId;
+          stats.resumed++;
+          log(`[r] ${name} ressuscite l'identifiant ${resumeId} dans « ${sessionId} »`);
+        }
+      }
+    }
+    if (id === null) {
+      if (room.size >= MAX_JOUEURS_PAR_SALON) {
+        stats.rejected++;
+        log(`[!] salon « ${sessionId} » complet — ${name} refusé`);
+        ws.send(JSON.stringify({ t: 'rejected', reason: 'Session complète (2 joueurs maximum)' }));
+        ws.close();
+        return;
+      }
+      // Attribution de l'identifiant joueur par le serveur.
+      id = `p${nextPlayerNumber++}`;
+    }
     const conn = {
       id,
       name,
@@ -120,6 +184,7 @@ export function createCoopServer(options = {}) {
       missedPongs: 0, // heartbeat : pongs consécutifs restés sans réponse
       lastSeen: Date.now(), // timeout applicatif : chaque message reçu
       cleanLeave: false, // true si un « bye » volontaire a été relayé
+      replaced: false, // true si une nouvelle connexion a pris ce relais
     };
     room.set(id, conn);
     stats.connections++;
@@ -155,14 +220,27 @@ export function createCoopServer(options = {}) {
     });
 
     ws.on('close', () => {
-      room.delete(id);
+      // Garde anti-course : ne supprimer l'entrée que si c'est bien CETTE
+      // connexion qui la détient — une reprise a pu enregistrer une nouvelle
+      // connexion sous le même identifiant entre-temps (remplacement).
+      if (room.get(id) === conn) room.delete(id);
       if (room.size === 0) rooms.delete(sessionId);
       log(`[-] ${name} (${id}) quitte « ${sessionId} » — ${room.size} restant(s)`);
-      // Départ intempestif (pas de « bye » reçu) : on synthétise un « bye»
-      // au nom du parti pour le ou les pairs restants. Un départ volontaire
-      // a déjà été relayé : pas de double notification.
-      if (!conn.cleanLeave) {
-        for (const other of room.values()) sendTo(other, { t: 'bye', from: id, name });
+      // Départ intempestif (ni « bye » reçu ni remplacement par une nouvelle
+      // connexion) : l'identifiant entre au cimetière pour permettre une
+      // reprise de session, et un « bye » synthétisé part au nom du parti
+      // pour le ou les pairs restants. Un départ volontaire a déjà été
+      // relayé : pas de double notification, pas de cimetière.
+      // Lookup DYNAMIQUE du cimetière : ne jamais capturer la map dans la
+      // closure (elle peut avoir été purgée puis recréée entre-temps).
+      if (!conn.cleanLeave && !conn.replaced) {
+        let g = recentlyLeft.get(sessionId);
+        if (!g) {
+          g = new Map();
+          recentlyLeft.set(sessionId, g);
+        }
+        g.set(id, { name: conn.name, role: conn.role, leftAt: Date.now() });
+        for (const other of room.values()) sendTo(other, { t: 'bye', from: id, name: conn.name });
       }
     });
     ws.on('error', () => {
@@ -201,6 +279,17 @@ export function createCoopServer(options = {}) {
         }
       }
     }
+    // Purge du cimetière : identifiants trop vieux pour être ressuscités.
+    // La clé de session n'est supprimée que si le cimetière EST vide ET
+    // qu'aucun salon n'existe pour cette session — sinon une map capturée
+    // par un handler « close » encore en vie serait orpheline (bug vécu :
+    // purge pendant qu'un client était connecté, reprise impossible ensuite).
+    for (const [session, graveyard] of recentlyLeft) {
+      for (const [pid, left] of graveyard) {
+        if (now - left.leftAt > resumeWindowMs) graveyard.delete(pid);
+      }
+      if (graveyard.size === 0 && !rooms.has(session)) recentlyLeft.delete(session);
+    }
   }, Math.max(500, Math.floor(clientTimeoutMs / 2)));
 
   return {
@@ -233,6 +322,7 @@ export function createCoopServer(options = {}) {
         }
       }
       rooms.clear();
+      recentlyLeft.clear();
       await new Promise((resolve) => wss.close(() => resolve()));
       await new Promise((resolve) => server.close(() => resolve()));
     },
@@ -242,6 +332,11 @@ export function createCoopServer(options = {}) {
         rooms: [...rooms.entries()].map(([session, room]) => ({
           session,
           players: [...room.values()].map((c) => ({ id: c.id, name: c.name, role: c.role })),
+        })),
+        // Identifiants ressuscitables (cimetière de reprise de session).
+        resumable: [...recentlyLeft.entries()].map(([session, graveyard]) => ({
+          session,
+          ids: [...graveyard.keys()],
         })),
         stats: { ...stats },
       };

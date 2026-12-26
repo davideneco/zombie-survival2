@@ -166,6 +166,21 @@ export class Hud {
     }, 4000);
   }
 
+  /**
+   * Indicateur co-op PERSISTANT (phase 8 robustesse) : « reconnexion… »
+   * tant que la reconnexion automatique n'a pas abouti. `null` masque
+   * l'indicateur. Contrairement à coopNotice, pas de masquage temporisé.
+   */
+  coopStatus(text: string | null): void {
+    window.clearTimeout(this.coopTimer);
+    if (text === null) {
+      this.coopNoticeEl.classList.remove('show');
+      return;
+    }
+    this.coopNoticeEl.textContent = text;
+    this.coopNoticeEl.classList.add('show');
+  }
+
   showOverlay(title: string, text: string, button: string): void {
     this.overlayTitle.textContent = title;
     this.overlayText.textContent = text;

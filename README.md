@@ -475,17 +475,17 @@ des spawns/pickups — les tests `nav` et `interiors` restent verts. Mesures
 - **Autorité hôte** : l'hôte simule seul les zombies (IA, vagues, dégâts) et
   diffuse leurs positions/états/PV **10 fois par seconde**
   (`ZombieManager.getReplicationState`, ids stables). Le client n'a **aucune
-  IA locale** : il affiche des capsules répliquées et ses tirs sont résolus
+  IA locale** : il affiche des zombies répliqués (modèles skinnés, voir
+  « Robustesse co-op » plus bas) et ses tirs sont résolus
   par l'hôte (`ZombieManager.resolveRemoteShot`, multiplicateurs de zone
   inclus) — le résultat lui revient par les snapshots.
 - **Synchronisé** : position/rotation/santé des deux joueurs (avatar distant
   = capsule + repère avant + nom en sprite canvas), tirs et impacts
   (traceurs cosmétique chez le pair, hook `Weapon.onShot`), zombies
-  (positions, états, PV, vague), dégâts des zombies de l'hôte au client
-  (`playerDamage` puis accusé `damaged` qui remonte la santé à l'hôte),
-  score des kills du client. **Non synchronisé (v1)** : modèles/animations
-  des zombies répliqués (capsules simples), coups de couteau, drones et
-  pickups (locaux), 2 joueurs maximum.
+  (positions, états, PV, clip courant, vague), dégâts des zombies de l'hôte
+  au client (`playerDamage` puis accusé `damaged` qui remonte la santé à
+  l'hôte), score des kills du client. **Non synchronisé** : coups de
+  couteau, drones et pickups (locaux), 2 joueurs maximum.
 - **Déconnexion propre** : message `bye` (fermeture d'onglet) ou timeout de
   3 s sans nouvelle → avatar retiré, répliques purgées, message HUD
   « Coéquipier déconnecté » (`#coop-notice`).
@@ -533,14 +533,56 @@ des spawns/pickups — les tests `nav` et `interiors` restent verts. Mesures
 - **Limite assumée de cette étape** : le modèle reste **hôte-autoritaire** —
   le serveur **relai et arbitre la connexion, il ne simule pas les zombies**
   (IA, vagues, dégâts restent calculés dans le navigateur de l'hôte ; si
-  l'hôte quitte, la simulation s'arrête). Pas de reconnexion automatique.
-  Les autres limites de la v1 demeurent (capsules répliquées, mêlée non
-  répliquée, drones/pickups locaux).
+  l'hôte quitte, la simulation s'arrête). Reconnexion automatique et
+  réplication skinnée : voir la section suivante. Limites restantes :
+  mêlée non répliquée, drones/pickups locaux.
 - **Test dédié** : `node tests/coop-ws.cjs` — démarre le serveur sur un port
   éphémère, ouvre **deux navigateurs séparés** (hôte + client, ce que
   BroadcastChannel ne peut pas relier), vérifie appariement, identifiants
   serveur, avatar distant, réplication des zombies hôte→client, heartbeat,
   déconnexion propre, timeout d'un client muet, puis referme le serveur.
+
+## Robustesse co-op : reconnexion automatique + réplication skinnée
+
+- **Reconnexion automatique (transport WebSocket uniquement)** : à la perte
+  de la socket, le client enchaîne les tentatives avec un **backoff
+  exponentiel plafonné** (0,5 s → 1 → 2 → 4 → 8 s, puis 8 s), **10 essais
+  par défaut**, configurable par `?coopRetryMax=` (options `reconnect` de
+  `CoopSession`). Indicateur HUD persistant « Reconnexion… essai n »
+  (`#coop-notice` via `Hud.coopStatus`), puis « Connexion rétablie » ou
+  « Connexion perdue : … ». Un refus définitif du serveur (salon plein,
+  connexion remplacée) ne déclenche **aucune** reconnexion.
+  BroadcastChannel n'a pas de socket : solo et co-op local inchangés.
+- **Reprise de session côté serveur** (`server/coop.mjs`) : chaque tentative
+  présente `?resume=<ancienId>` ; le serveur **ressuscite le même
+  identifiant** — soit depuis le « cimetière » du salon (identifiants
+  libérés depuis moins de `resumeWindowMs`, 60 s par défaut), soit en
+  **remplaçant proprement** une vieille socket encore ouverte (celle-ci
+  reçoit `replaced` et ne se reconnecte pas à son tour ; garde anti-course
+  sur la suppression d'entrée). Même salon, même identifiant, **pas de
+  fantôme** (un seul avatar par pair, vérifié par `avatarGroupsInScene`).
+- **Réplication visuelle skinnée** : le client clone le **même GLB** que
+  l'hôte (`SkeletonUtils.clone`, normalisation identique à
+  `ZombieManager.spawnAt`) et rejoue les snapshots 10 Hz : positions et
+  rotations **interpolées en douceur** (damp + angle par plus court
+  chemin), **clip d'animation répliqué par son nom** (champ `anim` du
+  snapshot, `ZombieManager.getReplicationState`), PV suivis. Hitbox
+  cosmétique invisible pour le raycast des tirs du client (toujours sans
+  dégâts locaux) ; repli « capsule » si le prototype manque.
+- **Limites documentées** : la phase dans le clip n'est pas synchronisée
+  (un clip répliqué redémarre à sa transition), le timeScale de locomotion
+  est estimé depuis les deltas de snapshots, un enchaînement du même clip
+  d'action n'est pas rejoué à l'identique, pas de LOD sur les répliques.
+- **Debug** : `getDebugState().coop.reconnect` (essais, délais, succès),
+  répliques enrichies (`kind: 'skinned'|'capsule'`, `skinned`, `tris`,
+  `clip`), `avatarGroupsInScene`, `replicatedGroupChildren` ; côté serveur
+  `stats.resumed` / `stats.replaced` et `resumable`.
+- **Test dédié** : `node tests/coop-reconnect.cjs` — volet A serveur
+  (clients WebSocket bruts : cimetière, reprise du même id, remplacement
+  propre), volet B navigateur (coupure pilotée depuis le serveur,
+  reconnexion automatique avec HUD, même identifiant sans rechargement,
+  re-pairage sans fantôme, reprise des snapshots, réplique skinnée prouvée
+  par `tris`).
 
 ## Pistes d'évolution
 

@@ -167,10 +167,27 @@ Dossier : `D:\AI\Jeux FPS realiste`. **Répondre à l'utilisateur en français.*
   les zombies (prochaine étape : simulation autoritaire côté serveur).
   Test `node tests/coop-ws.cjs` (deux pages Puppeteer pointant vers un
   serveur de test éphémère, refermé à la fin).
-  **Limites v1** : 2 joueurs max, zombies répliqués = capsules (pas de
-  modèles/animations skinnés), mêlée non répliquée, drones/pickups locaux,
-  si l'hôte meurt la simulation s'arrête. **Prochaine étape** : serveur
-  dédié WebSocket (authoritative server) pour du co-op inter-machines.
+- ✅ Phase 8 **robustesse** — **reconnexion automatique** (WebSocket
+  uniquement) : backoff exponentiel plafonné 0,5 s → 8 s, 10 essais par
+  défaut configurable (`?coopRetryMax=`, options `reconnect` de
+  `CoopSession`), HUD persistant « Reconnexion… » (`Hud.coopStatus`) ;
+  reprise de session côté serveur (`?resume=<ancienId>`) : même identifiant
+  ressuscité depuis le cimetière du salon (`resumeWindowMs` 60 s) ou
+  remplacement propre d'une vieille socket (message `replaced`, garde
+  anti-course) — pas de fantôme. **Réplication visuelle skinnée** : le
+  client clone le même GLB que l'hôte (SkeletonUtils) et rejoue les
+  snapshots 10 Hz — positions/rotations interpolées (damp + angle plus
+  court chemin), clip répliqué par son nom (champ `anim` du snapshot),
+  PV suivis ; hitbox cosmétique invisible pour le raycast client, repli
+  capsule si le prototype manque. Limites documentées : phase dans le clip
+  non synchronisée, timeScale locomotion estimé depuis les deltas,
+  même clip d'action enchaîné non rejoué, pas de LOD sur les répliques.
+  **Limites v1 restantes** : 2 joueurs max, mêlée non répliquée,
+  drones/pickups locaux, si l'hôte meurt la simulation s'arrête.
+  Test `node tests/coop-reconnect.cjs` (volet A serveur en clients WS
+  bruts + volet B navigateur : coupure pilotée, reconnexion auto, reprise
+  du même id sans rechargement, réplique skinnée prouvée par `tris`).
+  **Prochaine étape** : simulation autoritaire des zombies côté serveur.
 - ⬜ Phase 9 : méta.
 
 ## Conventions

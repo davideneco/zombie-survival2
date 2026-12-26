@@ -922,7 +922,9 @@ export class ZombieManager {
   /**
    * Co-op hôte (phase 8) : état répliqué des zombies pour le client.
    * Identifiants stables (id), positions arrondies pour compacter les
-   * messages BroadcastChannel envoyés 10 fois par seconde.
+   * messages BroadcastChannel envoyés 10 fois par seconde. `anim` réplique
+   * le nom du clip courant (phase 8 robustesse) : le client rejouera le
+   * même clip sur son clone skinné du GLB.
    */
   getReplicationState(): {
     id: number;
@@ -932,6 +934,7 @@ export class ZombieManager {
     yaw: number;
     state: ZombieState;
     hp: number;
+    anim: string | null;
   }[] {
     return this.zombies.map((z) => ({
       id: z.id,
@@ -941,6 +944,7 @@ export class ZombieManager {
       yaw: +z.root.rotation.y.toFixed(3),
       state: z.state,
       hp: +z.hp.toFixed(1),
+      anim: z.current,
     }));
   }
 

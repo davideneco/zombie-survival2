@@ -10,6 +10,7 @@ node tests/arsenal.cjs                    # switch 1/2/molette, reload par arme,
 node tests/daynight.cjs                   # cycle jour/nuit, bonus PV nuit, option persistée (phase 7)
 node tests/coop.cjs                       # co-op 2 onglets BroadcastChannel : appariement, avatar, réplication (phase 8)
 node tests/coop-ws.cjs                    # co-op inter-machines via serveur WebSocket : 2 navigateurs séparés (phase 8 suite)
+node tests/coop-reconnect.cjs             # robustesse co-op : reconnexion auto + reprise de session + répliques skinnées
 node tests/diag.cjs "?map=romaniargues"   # captures + backend + erreurs pour des URLs données
 ```
 
@@ -27,6 +28,21 @@ node tests/diag.cjs "?map=romaniargues"   # captures + backend + erreurs pour de
   aussi les identifiants attribués par le serveur, le heartbeat ping/pong,
   la déconnexion propre (bye synthétisé) et le timeout d'un client muet
   (client WS brut `ws`), puis **referme le serveur**.
+
+- `tests/coop-reconnect.cjs` (robustesse co-op) a **deux volets** sur un
+  même serveur éphémère. Volet A, clients WebSocket **bruts** en Node :
+  coupure → identifiant au cimetière + bye synthétisé, reconnexion
+  `?resume=` → même identifiant ressuscité, réclamation de l'id d'une
+  connexion encore ouverte → remplacement propre (old socket notifiée
+  `replaced`, aucun doublon). Volet B, deux pages Puppeteer : coupure de
+  la socket client **pilotée depuis le serveur** (`conn.ws.terminate()` via
+  `coopServer.rooms`), puis vérification de la reconnexion **automatique**
+  côté client (backoff, HUD « reconnexion… » via MutationObserver sur
+  `#coop-notice`, même `peerId`, marqueur `window.__marker` prouvant
+  l'absence de rechargement), du re-pairage sans avatar fantôme
+  (`avatarGroupsInScene === 1`), de la reprise des snapshots (même id de
+  zombie répliqué) et de la **réplique skinnée** (`kind: 'skinned'`,
+  `tris > 10000`, clip rejoué) — pas une capsule.
 
 - `tests/harness.cjs` : `openGame(query, options)` → `{ start, state, eval, renderInfo, fps, shot, hold, close, errors }`.
   Force `?renderer=webgl` par défaut (`options.renderer === false` pour essayer WebGPU).

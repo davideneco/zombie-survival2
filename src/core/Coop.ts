@@ -1,4 +1,6 @@
 import * as THREE from 'three/webgpu';
+import { clone as skeletonClone } from 'three/addons/utils/SkeletonUtils.js';
+import type { ZombieConfig } from '../game/ZombieConfig';
 
 /**
  * Co-op à 2 joueurs dans le MÊME navigateur (phase 8, première version) :
@@ -17,11 +19,25 @@ import * as THREE from 'three/webgpu';
  * le modèle reste **hôte-autoritaire** (le serveur ne simule pas les
  * zombies — limite documentée, simulation serveur = prochaine étape).
  *
+ * Robustesse (phase 8 robustesse) :
+ * - **Reconnexion automatique** côté client, transport WebSocket uniquement :
+ *   à la perte de la socket, backoff exponentiel plafonné (0,5 s → 8 s,
+ *   nombre d'essais configurable) avec indicateur HUD « reconnexion… ».
+ *   Chaque tentative présente `resume=<ancienId>` au serveur, qui ressuscite
+ *   le même identifiant si possible (cimetière du salon ou remplacement
+ *   propre de la vieille socket) : même salon, même identifiant, pas de
+ *   fantôme. BroadcastChannel n'a pas de connexion à perdre : inchangé.
+ * - **Réplication visuelle skinnée** : le client clone le MÊME GLB que
+ *   l'hôte (SkeletonUtils) et rejoue les états reçus — position/rotation
+ *   interpolées en douceur entre les snapshots 10 Hz, clip d'animation
+ *   répliqué par son nom (`anim` du snapshot), PV suivi. Les hitbox et
+ *   l'IA restent côté hôte ; le client ne fait que du cosmétique.
+ *
  * Rôles :
  * - **hôte** (`?coop=host`) : simule les zombies (IA, vagues, dégâts) comme
  *   en solo, et diffuse leurs positions/états 10 fois par seconde.
  * - **client** (`?coop=join`) : ne fait PAS tourner sa propre IA de vagues ;
- *   il affiche les zombies répliqués (capsules) et délègue ses tirs à
+ *   il affiche les zombies répliqués (modèles skinnés) et délègue ses tirs à
  *   l'hôte, qui reste autoritaire sur les dégâts.
  *
  * Session partagée : le suffixe du channel vient du paramètre d'URL
@@ -37,18 +53,22 @@ import * as THREE from 'three/webgpu';
  * - state  : position/rotation/santé du joueur local, 10 Hz, dans les deux sens
  * - shot   : tir signalé (traceur cosmétique chez le pair ; dégâts réels
  *            résolus par l'hôte pour les tirs du client)
- * - zombies: snapshot hôte → client (positions, états, PV, vague), 10 Hz
+ * - zombies: snapshot hôte → client (positions, états, PV, clip courant
+ *            `anim`, vague), 10 Hz
  * - playerDamage : hôte → client (un zombie de l'hôte a frappé le client)
  * - damaged      : client → hôte (accusé : les dégâts subis remontent à
  *                  l'hôte, qui connaît ainsi la santé du joueur distant)
  * - score        : hôte → client (points d'un kill effectué par le client)
  * - bye          : déconnexion volontaire ; sinon timeout de 3 s sans nouvelle
  *
- * Limites assumées de cette v1 (documentées dans le rapport) :
+ * Limites assumées (documentées dans le rapport) :
  * - 2 joueurs maximum (le premier pair rencontré est conservé) ;
- * - zombies répliqués = capsules simples (pas de réplication des modèles
- *   skinnés ni des animations) ;
- * - tirs de mêlée (couteau) non répliqués ; drones et pickups restent locaux.
+ * - réplication des clips par NOM uniquement : la phase dans le clip n'est
+ *   pas synchronisée (un clip répliqué redémarre à sa transition) et le
+ *   timeScale de locomotion est ESTIMÉ depuis les deltas de snapshots ;
+ * - tirs de mêlée (couteau) non répliqués ; drones et pickups restent locaux ;
+ * - pas de LOD sur les répliques (modèle complet toujours) ;
+ * - si l'hôte meurt la simulation s'arrête.
  */
 
 export type CoopRole = 'host' | 'client';
@@ -90,6 +110,10 @@ export interface ZombieSnapshotEntry {
   yaw: number;
   state: string;
   hp: number;
+  /** Nom du clip d'animation courant côté hôte (phase 8 robustesse) :
+   *  le client rejoue le même clip. Absent chez un hôte plus ancien →
+   *  repli sur une correspondance état → clip. */
+  anim?: string | null;
 }
 
 /** Snapshot complet des zombies de l'hôte. */
@@ -121,6 +145,22 @@ export interface CoopCallbacks {
   onScore: (points: number) => void;
   onPeerJoin: (name: string) => void;
   onPeerLeave: (name: string) => void;
+  /** WebSocket uniquement : reconnexion en cours (essai n, délai avant
+   *  le prochain essai en ms) — pilote l'indicateur HUD « reconnexion… ». */
+  onReconnecting?: (attempt: number, delayMs: number) => void;
+  /** WebSocket uniquement : transport rétabli (identifiant attribué). */
+  onReconnected?: () => void;
+  /** WebSocket uniquement : essais épuisés ou refus définitif du serveur. */
+  onReconnectFailed?: (reason: string) => void;
+}
+
+/** Visuel du zombie répliqué (phase 8 robustesse) : le MÊME prototype GLB
+ *  et les MÊMES clips que l'hôte, plus la config (hauteur, clips, vitesses
+ *  de locomotion). Fourni par Game à la construction de la session. */
+export interface CoopZombieVisual {
+  proto: THREE.Group | null;
+  clips: THREE.AnimationClip[];
+  config: ZombieConfig;
 }
 
 type CoopMessage =
@@ -156,14 +196,22 @@ const SNAPSHOT_INTERVAL_MS = 100;
 const TIMEOUT_CHECK_MS = 500;
 /** Le pair est déclaré déconnecté après ce silence (ms). */
 const PEER_TIMEOUT_MS = 3000;
+/** Reconnexion automatique (WebSocket uniquement) : backoff exponentiel
+ *  plafonné — 0,5 s, 1 s, 2 s, 4 s, 8 s, 8 s… Nombre d'essais configurable
+ *  via les options de construction (défaut ci-dessous). */
+const RECONNECT_BASE_DELAY_MS = 500;
+const RECONNECT_MAX_DELAY_MS = 8000;
+const RECONNECT_DEFAULT_MAX_ATTEMPTS = 10;
 
 // --- Transports (phase 8 suite) ---------------------------------------------
 
 /** Messages de contrôle émis par le serveur WebSocket (hors protocole
- *  entre pairs) : attribution d'identifiant et refus de salon plein. */
+ *  entre pairs) : attribution d'identifiant, refus de salon plein et
+ *  remplacement de connexion (reprise de session par une autre socket). */
 type CoopServerControl =
   | { t: 'assigned'; id: string; session: string }
-  | { t: 'rejected'; reason: string };
+  | { t: 'rejected'; reason: string }
+  | { t: 'replaced' };
 
 /** Transport de messages co-op : BroadcastChannel (défaut) ou WebSocket. */
 interface CoopTransport {
@@ -214,15 +262,23 @@ class WebSocketTransport implements CoopTransport {
     sessionId: string,
     name: string,
     role: CoopRole,
+    /** Identifiant réclamé lors d'une reconnexion (reprise de session) ;
+     *  null à la première connexion. Le serveur ressuscite le même id si
+     *  possible. */
+    resumeId: string | null,
     /** Appelé avec l'identifiant attribué par le serveur. */
     onAssigned: (id: string) => void,
     /** Appelé si la socket se ferme sans `close()` volontaire. */
     onClosed: () => void,
+    /** Appelé sur refus définitif du serveur (salon plein, connexion
+     *  remplacée par une reprise ailleurs) : pas de reconnexion alors. */
+    onRefused: (reason: string) => void,
   ) {
     const target = new URL(url);
     target.searchParams.set('session', sessionId);
     target.searchParams.set('name', name);
     target.searchParams.set('role', role);
+    if (resumeId) target.searchParams.set('resume', resumeId);
     const socket = new WebSocket(target);
     this.socket = socket;
     socket.onopen = () => {
@@ -243,7 +299,13 @@ class WebSocketTransport implements CoopTransport {
       }
       if (msg.t === 'rejected') {
         console.warn('[Coop] Refus du serveur :', msg.reason);
-        return; // la socket va se fermer -> onClosed
+        onRefused(msg.reason);
+        return; // la socket va se fermer -> onClosed (sans reconnexion)
+      }
+      if (msg.t === 'replaced') {
+        console.warn('[Coop] Connexion remplacée par une reprise ailleurs');
+        onRefused('Connexion remplacée par une reprise de session ailleurs');
+        return;
       }
       this.onMessage?.(msg);
     };
@@ -269,6 +331,16 @@ class WebSocketTransport implements CoopTransport {
     this.socket = null;
     this.pending = [];
   }
+}
+
+/** Vecteur tampon réutilisé (pas d'allocation par snapshot). */
+const TMP_VEC = new THREE.Vector3();
+
+/** Interpolation angulaire par le plus court chemin : évite les snaps de
+ *  rotation entre les snapshots réseau (10 Hz). */
+function dampAngle(current: number, target: number, lambda: number, dt: number): number {
+  const delta = Math.atan2(Math.sin(target - current), Math.cos(target - current));
+  return current + delta * (1 - Math.exp(-lambda * dt));
 }
 
 /** Étiquette texte au-dessus de l'avatar distant (sprite canvas, sans dépendance). */
@@ -297,12 +369,31 @@ function makeLabelSprite(text: string): THREE.Sprite {
 
 interface Replica {
   group: THREE.Group;
+  /** Hitbox cosmétique invisible (raycast des tirs du client, sans dégâts
+   *  locaux) — ou capsule VISIBLE en repli si le modèle skinné manque. */
   mesh: THREE.Mesh;
+  /** Clone skinné du GLB de l'hôte (null en repli capsule). */
+  model: THREE.Object3D | null;
+  mixer: THREE.AnimationMixer | null;
+  actions: Record<string, THREE.AnimationAction>;
+  /** Clip actuellement joué (nom), null si aucun. */
+  current: string | null;
+  /** 'skinned' = vrai modèle GLB répliqué ; 'capsule' = repli de secours. */
+  kind: 'skinned' | 'capsule';
+  /** true si le clone contient un SkinnedMesh (preuve pour les tests). */
+  skinned: boolean;
+  /** Triangles du modèle répliqué (debug/tests). */
+  tris: number;
   /** Dernière position reçue (cible de l'interpolation visuelle). */
   target: THREE.Vector3;
   yawTarget: number;
   state: string;
   hp: number;
+  /** Vitesse estimée (m/s) depuis les deltas de snapshots — pilote le
+   *  timeScale de locomotion (anti foot-sliding approché, limite documentée). */
+  speed: number;
+  lastSample: THREE.Vector3;
+  lastSampleTime: number;
 }
 
 export class CoopSession {
@@ -323,12 +414,32 @@ export class CoopSession {
    *  zombies local pour que le raycast cosmétique du client s'y arrête. */
   readonly replicatedGroup = new THREE.Group();
 
-  private readonly transport: CoopTransport;
+  private transport: CoopTransport;
+  /** URL du serveur WebSocket (null = BroadcastChannel) — conservée pour
+   *  les reconnexions automatiques. */
+  private readonly serverUrl: string | null;
   private readonly scene: THREE.Scene;
   private readonly callbacks: CoopCallbacks;
+  /** Visuel du zombie répliqué (même GLB que l'hôte) — null = repli capsule. */
+  private readonly zombieVisual: CoopZombieVisual | null;
   private readonly timers: number[] = [];
   private closed = false;
   private protocolStarted = false;
+
+  // --- Reconnexion automatique (WebSocket uniquement) ---
+  private readonly reconnectMaxAttempts: number;
+  private readonly reconnectBaseDelayMs: number;
+  private readonly reconnectMaxDelayMs: number;
+  private reconnectAttempts = 0;
+  /** Total des tentatives depuis la construction (ne se réinitialise pas :
+   *  observable de debug/tests même après une reconnexion aboutie). */
+  private reconnectAttemptsTotal = 0;
+  private reconnectTimer: number | null = null;
+  /** Compteur de reconnexions abouties (debug/tests). */
+  private reconnectSucceeded = 0;
+  /** true = refus définitif (salon plein, connexion remplacée) ou leave() :
+   *  plus aucune tentative de reconnexion. */
+  private permanentClose = false;
 
   private peer: {
     id: string;
@@ -351,9 +462,14 @@ export class CoopSession {
   /** Zombies répliqués (client), indexés par l'id stable de l'hôte. */
   private readonly replicated = new Map<number, Replica>();
   private lastSnapshot: ZombieSnapshot | null = null;
+  /** Repli « capsule » (secours si le modèle skinné est indisponible). */
   private readonly replicaGeo = new THREE.CapsuleGeometry(0.3, 1.2, 6, 12);
   private readonly replicaMatAlive = new THREE.MeshStandardMaterial({ color: 0x6f8f3f });
   private readonly replicaMatDead = new THREE.MeshStandardMaterial({ color: 0x555555 });
+  /** Hitbox cosmétique invisible des répliques skinnées (raycast des tirs
+   *  du client uniquement — aucun dégât local, l'hôte reste autoritaire). */
+  private readonly replicaHitMaterial = new THREE.MeshBasicMaterial({ visible: false });
+  private replicaHitGeo: THREE.CapsuleGeometry | null = null;
 
   /** Compteurs de debug (tests headless). */
   private shotsSent = 0;
@@ -375,40 +491,92 @@ export class CoopSession {
     /** URL du serveur WebSocket dédié (phase 8 suite) ; null/undefined =
      *  BroadcastChannel (défaut, même navigateur). */
     serverUrl?: string | null;
+    /** Reconnexion automatique (WebSocket uniquement) : nombre d'essais et
+     *  backoff exponentiel plafonné (défauts 10 essais, 0,5 s → 8 s). */
+    reconnect?: {
+      maxAttempts?: number;
+      baseDelayMs?: number;
+      maxDelayMs?: number;
+    };
+    /** Visuel du zombie répliqué (même GLB + clips que l'hôte) ; absent =
+     *  repli capsule historique. */
+    zombieVisual?: CoopZombieVisual | null;
   }) {
     this.role = options.role;
     this.sessionId = options.sessionId;
     this.name = options.name;
     this.scene = options.scene;
     this.callbacks = options.callbacks;
+    this.zombieVisual = options.zombieVisual ?? null;
+    this.reconnectMaxAttempts =
+      options.reconnect?.maxAttempts ?? RECONNECT_DEFAULT_MAX_ATTEMPTS;
+    this.reconnectBaseDelayMs =
+      options.reconnect?.baseDelayMs ?? RECONNECT_BASE_DELAY_MS;
+    this.reconnectMaxDelayMs =
+      options.reconnect?.maxDelayMs ?? RECONNECT_MAX_DELAY_MS;
     this._peerId = Math.random().toString(36).slice(2, 10);
     this.scene.add(this.replicatedGroup);
     window.addEventListener('beforeunload', this.onUnload);
     window.addEventListener('pagehide', this.onUnload);
 
-    const serverUrl = options.serverUrl ?? null;
-    if (serverUrl) {
+    this.serverUrl = options.serverUrl ?? null;
+    if (this.serverUrl) {
       // Transport WebSocket : le protocole (hello + timers) ne démarre
       // qu'après attribution de l'identifiant par le serveur.
       this.transportKind = 'websocket';
-      this.transport = new WebSocketTransport(
-        serverUrl,
-        this.sessionId,
-        this.name,
-        this.role,
-        (id) => {
-          this._peerId = id;
-          this.startProtocol();
-        },
-        () => this.onTransportClosed(),
-      );
-      this.transport.onMessage = (msg) => this.onMessage(msg);
+      this.transport = this.connectTransport(null);
     } else {
       this.transportKind = 'broadcast';
       this.transport = new BroadcastChannelTransport(this.sessionId);
       this.transport.onMessage = (msg) => this.onMessage(msg);
       this.startProtocol();
     }
+  }
+
+  /**
+   * Crée le transport WebSocket (première connexion ou reconnexion). Les
+   * callbacks sont gardés par IDENTITÉ de transport : un événement tardif
+   * d'une vieille socket (déjà remplacée) est ignoré — pas de double
+   * reconnexion ni de faux « pair perdu ».
+   * @param resumeId identifiant réclamé pour la reprise de session (null à
+   *   la première connexion).
+   */
+  private connectTransport(resumeId: string | null): CoopTransport {
+    const url = this.serverUrl!;
+    const transport = new WebSocketTransport(
+      url,
+      this.sessionId,
+      this.name,
+      this.role,
+      resumeId,
+      (id) => {
+        if (transport !== this.transport) return; // vieille socket : ignoré
+        const isReconnect = resumeId !== null;
+        this._peerId = id;
+        if (isReconnect) {
+          this.reconnectSucceeded++;
+          this.reconnectAttempts = 0;
+          this.callbacks.onReconnected?.();
+        }
+        if (!this.protocolStarted) this.startProtocol();
+        else this.sendHello(); // re-pairage immédiat après reconnexion
+      },
+      () => {
+        if (transport !== this.transport) return; // vieille socket : ignoré
+        this.onTransportClosed();
+      },
+      (reason) => {
+        if (transport !== this.transport) return;
+        // Refus définitif : pas de reconnexion (salon plein, remplacée).
+        this.permanentClose = true;
+        if (this.peer) this.dropPeer(true);
+        this.callbacks.onReconnectFailed?.(reason);
+      },
+    );
+    transport.onMessage = (msg) => {
+      if (transport === this.transport) this.onMessage(msg);
+    };
+    return transport;
   }
 
   /** Démarre les timers réseau et le hello initial. En WebSocket, appelé
@@ -432,11 +600,43 @@ export class CoopSession {
   }
 
   /** Fermeture inattendue du transport WebSocket (serveur injoignable,
-   *  salon refusé, coupure réseau) : on libère le pair comme sur un timeout. */
+   *  coupure réseau) : on libère le pair comme sur un timeout, puis on
+   *  programme la reconnexion automatique (backoff exponentiel plafonné).
+   *  BroadcastChannel n'a pas de socket : ce chemin ne concerne que le
+   *  transport WebSocket, qui est le seul à pouvoir se reconnecter. */
   private onTransportClosed(): void {
     if (this.closed) return;
     console.warn('[Coop] Connexion WebSocket fermée (serveur ou réseau)');
     if (this.peer) this.dropPeer(true);
+    if (this.permanentClose) return; // refus définitif : pas de reconnexion
+    this.scheduleReconnect();
+  }
+
+  /** Programme la prochaine tentative de reconnexion : backoff exponentiel
+   *  plafonné (base × 2^essai, borné à maxDelayMs), nombre d'essais
+   *  configurable. Chaque tentative réclame le MÊME identifiant au serveur
+   *  (paramètre `resume`) pour reprises de session sans fantôme. */
+  private scheduleReconnect(): void {
+    if (this.closed || this.permanentClose) return;
+    if (this.transportKind !== 'websocket' || !this.serverUrl) return;
+    if (this.reconnectTimer !== null) return; // tentative déjà programmée
+    if (this.reconnectAttempts >= this.reconnectMaxAttempts) {
+      console.warn('[Coop] Reconnexion abandonnée : essais épuisés');
+      this.callbacks.onReconnectFailed?.('Essais de reconnexion épuisés');
+      return;
+    }
+    const delay = Math.min(
+      this.reconnectBaseDelayMs * 2 ** this.reconnectAttempts,
+      this.reconnectMaxDelayMs,
+    );
+    this.reconnectAttempts++;
+    this.reconnectAttemptsTotal++;
+    this.callbacks.onReconnecting?.(this.reconnectAttempts, delay);
+    this.reconnectTimer = window.setTimeout(() => {
+      this.reconnectTimer = null;
+      if (this.closed || this.permanentClose) return;
+      this.transport = this.connectTransport(this._peerId);
+    }, delay);
   }
 
   // --- Émission ------------------------------------------------------------
@@ -603,10 +803,16 @@ export class CoopSession {
       this.avatar = null;
     }
     // Sans hôte, plus de snapshots : les répliques sont retirées.
-    for (const r of this.replicated.values()) this.replicatedGroup.remove(r.group);
+    for (const r of this.replicated.values()) this.removeReplica(r);
     this.replicated.clear();
     this.lastSnapshot = null;
     if (notify) this.callbacks.onPeerLeave(name);
+  }
+
+  /** Retire une réplique du groupe (arrêt de son mixer inclus). */
+  private removeReplica(r: Replica): void {
+    r.mixer?.stopAllAction();
+    this.replicatedGroup.remove(r.group);
   }
 
   private checkTimeout(): void {
@@ -619,6 +825,7 @@ export class CoopSession {
   /** Avatar du joueur distant : capsule + repère avant + nom au-dessus. */
   private buildAvatar(name: string): THREE.Group {
     const group = new THREE.Group();
+    group.userData.coopAvatar = true; // comptage anti-fantôme (debug/tests)
     const body = new THREE.Mesh(
       new THREE.CapsuleGeometry(0.35, 0.9, 6, 12),
       new THREE.MeshStandardMaterial({ color: 0x4a90d9 }),
@@ -640,50 +847,197 @@ export class CoopSession {
     return group;
   }
 
-  /** Applique un snapshot hôte aux capsules répliquées (client). */
+  /** Applique un snapshot hôte aux zombies répliqués (client) : positions/
+   *  rotations deviennent les cibles de l'interpolation douce, PV suivis,
+   *  clip d'animation rejoué d'après le nom répliqué (`anim`) ou l'état. */
   private applySnapshot(snap: ZombieSnapshot): void {
     const seen = new Set<number>();
+    const now = performance.now();
     for (const e of snap.list) {
       seen.add(e.id);
       let r = this.replicated.get(e.id);
       if (!r) {
-        const group = new THREE.Group();
-        const mesh = new THREE.Mesh(this.replicaGeo, this.replicaMatAlive);
-        mesh.position.y = 0.9; // capsule de 1,8 m, origine au sol
-        mesh.castShadow = true;
-        group.add(mesh);
-        group.position.set(e.x, e.y, e.z);
-        this.replicatedGroup.add(group);
-        r = {
-          group,
-          mesh,
-          target: new THREE.Vector3(e.x, e.y, e.z),
-          yawTarget: e.yaw,
-          state: e.state,
-          hp: e.hp,
-        };
+        r = this.buildReplica(e);
         this.replicated.set(e.id, r);
-        this.applyReplicaState(r);
+      }
+      // Vitesse estimée depuis les deltas de snapshots (pilote le timeScale
+      // de locomotion) — lissée pour absorber le bruit d'arrondi du 10 Hz.
+      const dtSample = (now - r.lastSampleTime) / 1000;
+      if (dtSample > 0.01) {
+        TMP_VEC.set(e.x, e.y, e.z);
+        const inst = r.lastSample.distanceTo(TMP_VEC) / dtSample;
+        r.speed = THREE.MathUtils.damp(r.speed, inst, 5, dtSample);
+        r.lastSample.copy(TMP_VEC);
+        r.lastSampleTime = now;
       }
       r.target.set(e.x, e.y, e.z);
       r.yawTarget = e.yaw;
       r.hp = e.hp;
-      if (r.state !== e.state) {
-        r.state = e.state;
-        this.applyReplicaState(r);
-      }
+      r.state = e.state;
+      if (r.kind === 'capsule') this.applyCapsuleState(r);
+      else this.playReplicaClip(r, this.replicaClipName(r, e));
     }
     // Zombies absents du snapshot : cadavres ensevelis côté hôte → on retire.
     for (const [id, r] of this.replicated) {
       if (!seen.has(id)) {
-        this.replicatedGroup.remove(r.group);
+        this.removeReplica(r);
         this.replicated.delete(id);
       }
     }
   }
 
-  /** Apparence d'une réplique selon l'état répliqué (mort = capsule couchée). */
-  private applyReplicaState(r: Replica): void {
+  /**
+   * Construit une réplique de zombie : clone skinné du MÊME GLB que l'hôte
+   * (normalisation identique à ZombieManager.spawnAt : hauteur de config,
+   * centré en XZ, pieds au sol), hitbox cosmétique invisible pour le raycast
+   * des tirs du client, et mixer d'animation avec les clips du GLB.
+   * Repli « capsule » historique si le prototype est indisponible.
+   */
+  private buildReplica(e: ZombieSnapshotEntry): Replica {
+    const group = new THREE.Group();
+    group.position.set(e.x, e.y, e.z);
+    const visual = this.zombieVisual;
+    let model: THREE.Object3D | null = null;
+    let mixer: THREE.AnimationMixer | null = null;
+    const actions: Record<string, THREE.AnimationAction> = {};
+    let skinned = false;
+    let tris = 0;
+    let mesh: THREE.Mesh;
+
+    if (visual?.proto) {
+      model = skeletonClone(visual.proto);
+      const box = new THREE.Box3().setFromObject(model);
+      const size = box.getSize(new THREE.Vector3());
+      const s = size.y > 0 ? visual.config.height / size.y : 1;
+      model.scale.setScalar(s);
+      model.updateMatrixWorld(true);
+      const scaled = new THREE.Box3().setFromObject(model);
+      const center = scaled.getCenter(new THREE.Vector3());
+      model.position.set(-center.x, -scaled.min.y, -center.z);
+      model.traverse((o) => {
+        const m = o as THREE.Mesh;
+        if (!m.isMesh) return;
+        m.castShadow = true;
+        m.receiveShadow = true;
+        m.frustumCulled = false; // bounding sphere skinnée souvent fausse
+        m.raycast = () => {}; // le raycast utilise la hitbox cosmétique
+        if ((o as THREE.SkinnedMesh).isSkinnedMesh) {
+          skinned = true;
+          const geo = m.geometry;
+          tris += (geo.index ? geo.index.count : geo.attributes.position.count) / 3;
+        }
+      });
+      group.add(model);
+      // Mixer sur le groupe, comme l'hôte (ZombieManager.spawnAt).
+      mixer = new THREE.AnimationMixer(group);
+      for (const clip of visual.clips) actions[clip.name] = mixer.clipAction(clip);
+      // Hitbox cosmétique invisible : c'est elle que le raycast des tirs du
+      // client teste (impact/traceur). findHit ne la reconnaît pas → aucun
+      // dégât local, l'hôte reste autoritaire sur les dégâts.
+      if (!this.replicaHitGeo) {
+        const c = visual.config;
+        this.replicaHitGeo = new THREE.CapsuleGeometry(
+          c.radius,
+          Math.max(c.height - 2 * c.radius, 0.1),
+          4,
+          8,
+        );
+      }
+      mesh = new THREE.Mesh(this.replicaHitGeo, this.replicaHitMaterial);
+      mesh.position.y = visual.config.height / 2;
+      mesh.visible = false; // non rendue ; le raycast teste quand même
+      group.add(mesh);
+    } else {
+      // Repli historique : capsule visible (modèle skinné indisponible).
+      mesh = new THREE.Mesh(this.replicaGeo, this.replicaMatAlive);
+      mesh.position.y = 0.9; // capsule de 1,8 m, origine au sol
+      mesh.castShadow = true;
+      group.add(mesh);
+    }
+
+    this.replicatedGroup.add(group);
+    return {
+      group,
+      mesh,
+      model,
+      mixer,
+      actions,
+      current: null,
+      kind: model ? 'skinned' : 'capsule',
+      skinned,
+      tris: Math.round(tris),
+      target: new THREE.Vector3(e.x, e.y, e.z),
+      yawTarget: e.yaw,
+      state: e.state,
+      hp: e.hp,
+      speed: visual?.config.speed ?? 0,
+      lastSample: new THREE.Vector3(e.x, e.y, e.z),
+      lastSampleTime: performance.now(),
+    };
+  }
+
+  /** Nom du clip à jouer pour une entrée de snapshot : le clip courant de
+   *  l'hôte s'il est répliqué (`anim`), sinon une correspondance état → clip
+   *  (repli pour un hôte plus ancien qui ne réplique pas `anim`). */
+  private replicaClipName(r: Replica, e: ZombieSnapshotEntry): string | null {
+    if (e.anim) return e.anim;
+    const clips = this.zombieVisual?.config.clips;
+    if (!clips) return null;
+    switch (e.state) {
+      case 'spawning':
+        return clips.spawn;
+      case 'attack':
+        return clips.attack;
+      case 'stagger':
+        return clips.hit;
+      case 'dead':
+        return clips.death;
+      case 'chase':
+        return r.speed > 1.5 ? clips.run : clips.walk;
+      default:
+        return null;
+    }
+  }
+
+  /** Joue un clip sur une réplique skinnée (crossfade 0,2 s comme l'hôte).
+   *  Les clips d'action (attaque, morsure, hit, mort, spawn) sont joués UNE
+   *  fois puis figés sur leur dernière image ; la locomotion boucle avec un
+   *  timeScale estimé depuis la vitesse mesurée entre snapshots.
+   *  Limites documentées : la phase dans le clip n'est PAS synchronisée avec
+   *  l'hôte (un clip répliqué redémarre à sa transition), et un enchaînement
+   *  du MÊME clip d'action côté hôte n'est pas rejoué à l'identique. */
+  private playReplicaClip(r: Replica, name: string | null): void {
+    if (!name || !r.mixer || r.current === name) return;
+    const next = r.actions[name];
+    if (!next) return;
+    const prev = r.current ? r.actions[r.current] : null;
+    const cfg = this.zombieVisual!.config;
+    const once =
+      name === cfg.clips.attack ||
+      name === cfg.clips.bite ||
+      name === cfg.clips.hit ||
+      name === cfg.clips.death ||
+      name === cfg.clips.spawn;
+    next.reset();
+    next.setLoop(once ? THREE.LoopOnce : THREE.LoopRepeat, once ? 1 : Infinity);
+    next.clampWhenFinished = once;
+    next.enabled = true;
+    if (name === cfg.clips.death) next.timeScale = 1.35; // comme l'hôte
+    else if (once) next.timeScale = 1;
+    else if (name === cfg.clips.walk || name === cfg.clips.run) {
+      // Anti foot-sliding approché : l'hôte utilise sa vitesse simulée
+      // exacte ; la réplique estime la sienne depuis les snapshots.
+      const natural = name === cfg.clips.run ? cfg.runClipSpeed : cfg.walkClipSpeed;
+      next.timeScale = THREE.MathUtils.clamp(r.speed / natural, 0.5, 2);
+    }
+    if (prev && prev !== next) next.crossFadeFrom(prev, 0.2, false);
+    next.play();
+    r.current = name;
+  }
+
+  /** Apparence d'une réplique « capsule » de secours selon l'état répliqué
+   *  (mort = capsule couchée). Utilisée uniquement sans modèle skinné. */
+  private applyCapsuleState(r: Replica): void {
     if (r.state === 'dead') {
       r.mesh.material = this.replicaMatDead;
       r.mesh.rotation.x = -Math.PI / 2;
@@ -697,8 +1051,10 @@ export class CoopSession {
 
   /**
    * Interpolation visuelle des avatars/répliques vers leurs dernières
-   * positions reçues. Appelé chaque frame par Game ; le réseau lui-même
-   * tourne sur des timers dédiés (indépendants du fps de rendu).
+   * positions reçues (positions ET rotations, par le plus court chemin) et
+   * avance des mixers d'animation des répliques skinnées. Appelé chaque
+   * frame par Game ; le réseau lui-même tourne sur des timers dédiés
+   * (indépendants du fps de rendu).
    */
   update(dt: number): void {
     if (this.closed) return;
@@ -707,24 +1063,31 @@ export class CoopSession {
       p.x = THREE.MathUtils.damp(p.x, this.avatarTarget.x, 14, dt);
       p.y = THREE.MathUtils.damp(p.y, this.avatarTarget.y, 14, dt);
       p.z = THREE.MathUtils.damp(p.z, this.avatarTarget.z, 14, dt);
-      this.avatar.rotation.y = this.avatarYawTarget;
+      this.avatar.rotation.y = dampAngle(this.avatar.rotation.y, this.avatarYawTarget, 14, dt);
     }
     for (const r of this.replicated.values()) {
       const p = r.group.position;
       p.x = THREE.MathUtils.damp(p.x, r.target.x, 14, dt);
       p.y = THREE.MathUtils.damp(p.y, r.target.y, 14, dt);
       p.z = THREE.MathUtils.damp(p.z, r.target.z, 14, dt);
-      r.group.rotation.y = r.yawTarget;
+      r.group.rotation.y = dampAngle(r.group.rotation.y, r.yawTarget, 14, dt);
+      r.mixer?.update(dt);
     }
   }
 
   // --- Cycle de vie ----------------------------------------------------------
 
-  /** Déconnexion propre : bye immédiat, timers arrêtés, avatar retiré. */
+  /** Déconnexion propre : bye immédiat, timers arrêtés, avatar retiré.
+   *  Annule aussi toute reconnexion programmée (leave() est définitif). */
   leave(): void {
     if (this.closed) return;
     if (this.peer) this.send({ t: 'bye', from: this.peerId, name: this.name });
     this.closed = true;
+    this.permanentClose = true;
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     for (const t of this.timers) window.clearInterval(t);
     this.timers.length = 0;
     this.dropPeer(false);
@@ -744,6 +1107,22 @@ export class CoopSession {
       closed: this.closed,
       paired: this.peer !== null,
       avatarInScene: this.avatar !== null && this.avatar.parent === this.scene,
+      /** Nombre de groupes avatar dans la scène : 1 max, prouve l'absence
+       *  de fantôme après une reprise de session (debug/tests). */
+      avatarGroupsInScene: this.scene.children.filter((o) => o.userData.coopAvatar).length,
+      /** Enfants du groupe répliqué : doit égaler replicatedZombies. */
+      replicatedGroupChildren: this.replicatedGroup.children.length,
+      /** Reconnexion automatique (WebSocket) : backoff et compteurs. */
+      reconnect: {
+        active: this.reconnectTimer !== null,
+        attempts: this.reconnectAttempts,
+        attemptsTotal: this.reconnectAttemptsTotal,
+        maxAttempts: this.reconnectMaxAttempts,
+        baseDelayMs: this.reconnectBaseDelayMs,
+        maxDelayMs: this.reconnectMaxDelayMs,
+        succeeded: this.reconnectSucceeded,
+        permanentClose: this.permanentClose,
+      },
       peer: this.peer
         ? {
             id: this.peer.id,
@@ -765,6 +1144,13 @@ export class CoopSession {
         z: +r.target.z.toFixed(2),
         state: r.state,
         hp: r.hp,
+        /** 'skinned' = vrai modèle GLB répliqué, 'capsule' = repli. */
+        kind: r.kind,
+        skinned: r.skinned,
+        tris: r.tris,
+        /** Clip d'animation actuellement rejoué (nom), null si aucun. */
+        clip: r.current,
+        speed: +r.speed.toFixed(2),
       })),
       lastSnapshot: this.lastSnapshot
         ? {
