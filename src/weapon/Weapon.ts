@@ -329,7 +329,8 @@ export class Weapon {
         const killed = this.zombies.hit(hitInfo.zombie, c.damage * mult, dir.x, dir.z);
         this.hud.hitmarker(killed, hitInfo.zone === 'head');
       } else {
-        const drone = this.targets.findDrone(hit.object);
+        // Drones instanciés : hit.instanceId = index du drone (voir Targets).
+        const drone = this.targets.findDrone(hit.object, hit.instanceId);
         if (drone) {
           const destroyed = this.targets.hit(drone, c.damage);
           this.hud.hitmarker(destroyed);

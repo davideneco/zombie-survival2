@@ -351,12 +351,28 @@ Optimisations appliquées (sans toucher à `public/assets/`) :
 - **Murs des intérieurs** (`src/world/interiors.ts`) : la découpe en panneaux de
   0,6 m ne sert plus qu'aux **colliders** (AABB des murs diagonaux) ; le rendu
   utilise une boîte par tronçon. Façades : 53,5k → 16,6k tris sur Romaniargues.
+- **Drones instanciés** (`src/game/Targets.ts`) : corps fusionné (parties hors
+  rotors) + 1 `InstancedMesh` par rotor + yeux instanciés — 42 meshes → 6 draw
+  calls par passage (coût mesuré 106-120 → 18 calls/frame, drones en vue).
+  Rotation des rotors par angle global (dt × 45), mapping `instanceId` → drone
+  pour les impacts (`findDrone(object, instanceId)`), flash de touche via
+  `instanceColor` (teinte multiplicative au lieu de l'émissif par matériaux
+  clonés), drone détruit translaté à -10 000 m (matrice inversible pour le
+  raycast), culling par sphère englobante recalculée sur les drones vivants.
+- **LOD zombies** (`src/game/ZombieManager.ts`) : au-delà de 45 m le mesh
+  simplifié à 20 % (24 046 → 4 809 tris) remplace le complet (retour < 35 m,
+  hystérésis anti-popping), en partageant squelette, matériau et mixer — hitbox,
+  IA et animations inchangés. **Piège** : le modèle source est en îlots non
+  soudés (3 sommets/triangle) et meshoptimizer ne réduit rien sans soudure
+  préalable (`mergeVertices`, qui ne fusionne que des sommets identiques sur
+  tous les attributs — coutures de peau/UV préservées). Simplification async au
+  chargement, zombies déjà spawnés équipés rétroactivement. Test `tests/lod.cjs`.
 
 Mesures (menu, caméra fixe) : arène 429 → 217 draw calls, 1,35 M → 423k triangles ;
-Romaniargues 255 → 229 draw calls, 437k → 279k triangles. Restes à faire : drones
-(42 meshes × 3 passages ≈ 120 draw calls/frame — instancer rotors/yeux avec
-mapping `instanceId` → drone), LOD des zombies (24k tris × 3 passages chacun,
-10 vivants max en fin de vague), résolution du MNT (129² = 32,8k tris).
+Romaniargues 255 → 229 draw calls, 437k → 279k triangles. Lot drones + LOD :
+arène 211 → 113 calls au menu, Romaniargues 229 → 125 ; 6 zombies de debug
+(3 à 14 m + 3 à 56 m) : +433k → +260k tris/frame (les 3 lointains passent à 20 %).
+Reste à faire : résolution du MNT (129² = 32,8k tris).
 
 ## Détail des rues (phase 6)
 

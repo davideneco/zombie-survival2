@@ -96,8 +96,10 @@ Dossier : `D:\AI\Jeux FPS realiste`. **Répondre à l'utilisateur en français.*
 - ⬜ Phase 4 : horde & perf — broadphase de colliders livrée (commit dédié) ;
   **perf de rendu livrée** (props simplifiés + instanciés, murs d'intérieurs
   allégés : arène 1,35 M → 423k tris/frame, voir README « Performance de
-  rendu »). Reste : drones (~120 draw calls/frame), LOD zombies (24k tris
-  ×3 passages, 10 vivants max), MNT 129².
+  rendu »). **Drones instanciés** (42 meshes → 6 InstancedMesh, 106-120 → 18
+  calls/frame) et **LOD zombies** (hystérésis 45/35 m, 24k → 4,8k tris au loin,
+  soudure `mergeVertices` préalable indispensable) livrés — test
+  `node tests/lod.cjs` (4/4). Reste : MNT 129².
 - ⬜ Phase 5 : arsenal (2ᵉ arme, switch, mêlée).
 - 🟡 Phase 6 (en cours) : **intérieurs visitables** — `src/world/interiors.ts`
   génère coquille (porte + fenêtres), cloisons découpées au polygone, sol, toit

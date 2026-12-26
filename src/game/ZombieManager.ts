@@ -1,13 +1,21 @@
 import * as THREE from 'three/webgpu';
 import { clone as skeletonClone } from 'three/addons/utils/SkeletonUtils.js';
+import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { GameAssets } from '../world/assets';
 import { Level } from '../world/Level';
 import { Player } from '../player/Player';
 import { ZombieConfig, HitZone, HitZoneName, waveParams, WaveParams } from './ZombieConfig';
 import { Effects } from '../weapon/Effects';
 import { NavGrid, NavPoint } from './NavGrid';
+import { simplifyGeometry } from '../world/geometry';
 
 type ZombieState = 'spawning' | 'chase' | 'attack' | 'stagger' | 'dead';
+
+/** LOD de rendu (phase 4) : distances d'hystérésis anti-popping. */
+const LOD_ENTER_DIST = 45; // passe au modèle simplifié au-delà (m)
+const LOD_EXIT_DIST = 35; // repasse au modèle complet en deçà (m)
+/** Fraction de triangles conservée par le modèle simplifié. */
+const LOD_KEEP_RATIO = 0.2;
 
 interface Zombie {
   root: THREE.Group;
@@ -56,6 +64,10 @@ interface Zombie {
   nudgeSign: number;
   lastX: number;
   lastZ: number;
+  /** LOD de rendu : meshes simplifiés jumelés aux meshes complets. */
+  lodMeshes: { full: THREE.SkinnedMesh; lod: THREE.SkinnedMesh }[];
+  /** true = modèle simplifié actuellement affiché. */
+  lodActive: boolean;
 }
 
 export interface ZombieCallbacks {
@@ -101,6 +113,12 @@ export class ZombieManager {
   /** Géométries de hitbox par zone (partagées entre zombies). */
   private readonly zoneGeos: Record<HitZoneName, THREE.BufferGeometry>;
   private readonly hitMaterial = new THREE.MeshBasicMaterial({ visible: false });
+  /**
+   * Géométries LOD simplifiées, indexées par ordre de traversée des
+   * skinned meshes du prototype (partagées entre tous les zombies).
+   * Remplie async par buildLodGeometries ; vide tant que non prête.
+   */
+  private lodGeos: (THREE.BufferGeometry | null)[] = [];
 
   constructor(
     scene: THREE.Scene,
@@ -129,6 +147,89 @@ export class ZombieManager {
     // Inflation volontairement modeste : des portes de 1,7 m doivent rester
     // franchissables dans la grille, le push-out AABB gère le contact.
     this.nav = NavGrid.build(level, { agentRadius: config.radius * 0.55 });
+
+    // LOD de rendu : simplification async du prototype (meshoptimizer).
+    // Non bloquante — les zombies spawnés avant la fin sont équipés
+    // rétroactivement par buildLodGeometries.
+    void this.buildLodGeometries();
+  }
+
+  /**
+   * Construit les géométries LOD du prototype. SimplifyModifier préserve
+   * tous les attributs, y compris skinIndex/skinWeight : le maillage
+   * simplifié reste skinné et suit le même squelette que le modèle
+   * complet (seuls les sommets conservés gardent leur binding d'origine).
+   *
+   * Le modèle source est NON soudé (3 sommets par triangle, chaque
+   * triangle est une île) : meshoptimizer ne peut réduire aucune arête
+   * dans ces conditions. D'où le mergeVertices préalable — il ne
+   * fusionne que des sommets identiques sur TOUS les attributs (position,
+   * normale, uv, skinIndex, skinWeight), donc les coutures de peau et de
+   * texture sont préservées.
+   */
+  private async buildLodGeometries(): Promise<void> {
+    if (!this.proto) return;
+    const sources: THREE.SkinnedMesh[] = [];
+    this.proto.traverse((o) => {
+      if ((o as THREE.SkinnedMesh).isSkinnedMesh) sources.push(o as THREE.SkinnedMesh);
+    });
+    const geos: (THREE.BufferGeometry | null)[] = [];
+    for (const src of sources) {
+      try {
+        const welded = mergeVertices(src.geometry);
+        const simplified = await simplifyGeometry(welded, LOD_KEEP_RATIO);
+        geos.push(simplified !== welded ? simplified : null);
+      } catch (e) {
+        console.warn('[Zombies] Échec de la simplification LOD :', e);
+        geos.push(null);
+      }
+    }
+    this.lodGeos = geos;
+    // Équipe les zombies déjà spawnés pendant la simplification.
+    for (const z of this.zombies) this.attachLod(z);
+  }
+
+  /**
+   * Ajoute les meshes LOD à un zombie : chaque mesh simplifié est jumelé
+   * au mesh complet du clone (même ordre de traversée que le prototype),
+   * partage son squelette, son matériau et sa transformation locale.
+   * Sans effet tant que les géométries LOD ne sont pas prêtes.
+   */
+  private attachLod(z: Zombie): void {
+    if (!z.model || z.lodMeshes.length > 0 || this.lodGeos.length === 0) return;
+    const full: THREE.SkinnedMesh[] = [];
+    z.model.traverse((o) => {
+      if ((o as THREE.SkinnedMesh).isSkinnedMesh) full.push(o as THREE.SkinnedMesh);
+    });
+    for (let i = 0; i < full.length; i++) {
+      const geo = this.lodGeos[i];
+      if (!geo) continue;
+      const src = full[i];
+      const lod = new THREE.SkinnedMesh(geo, src.material);
+      lod.name = `${src.name}_lod`;
+      // Même squelette et même bind matrix : la déformation est identique.
+      lod.bind(src.skeleton, src.bindMatrix);
+      lod.bindMode = src.bindMode;
+      lod.position.copy(src.position);
+      lod.quaternion.copy(src.quaternion);
+      lod.scale.copy(src.scale);
+      lod.castShadow = true;
+      lod.receiveShadow = true;
+      lod.frustumCulled = false; // comme les meshes complets
+      lod.raycast = () => {}; // le raycast des tirs utilise les hitbox capsules
+      lod.visible = false;
+      src.parent?.add(lod);
+      z.lodMeshes.push({ full: src, lod });
+    }
+  }
+
+  /** Bascule l'affichage complet/simplifié d'un zombie (LOD). */
+  private setLod(z: Zombie, active: boolean): void {
+    z.lodActive = active;
+    for (const pair of z.lodMeshes) {
+      pair.full.visible = !active;
+      pair.lod.visible = active;
+    }
   }
 
   /** Fait apparaître un zombie à (x, z). Retourne son index.
@@ -222,8 +323,12 @@ export class ZombieManager {
       nudgeSign: 1,
       lastX: x,
       lastZ: z,
+      lodMeshes: [],
+      lodActive: false,
     };
     this.zombies.push(zombie);
+    // LOD : équipe le zombie si les géométries simplifiées sont prêtes.
+    this.attachLod(zombie);
     if (countInWave) this.spawnedInWave++;
 
     // Animation de spawn : hurlement (Scream) calé sur la durée de sortie
@@ -503,6 +608,18 @@ export class ZombieManager {
     for (const z of this.zombies) {
       if (z.state !== 'dead' && z.state !== 'spawning') this.syncGround(z);
     }
+
+    // --- LOD de rendu : modèle simplifié au loin, hystérésis anti-popping ---
+    // Distance horizontale joueur/zombie, comme l'IA. N'affecte ni hitbox,
+    // ni IA, ni animations de gameplay (mêmes squelette et mixer).
+    for (const z of this.zombies) {
+      if (z.lodMeshes.length === 0) continue;
+      const dx = z.root.position.x - player.position.x;
+      const dz = z.root.position.z - player.position.z;
+      const d2 = dx * dx + dz * dz;
+      if (!z.lodActive && d2 > LOD_ENTER_DIST * LOD_ENTER_DIST) this.setLod(z, true);
+      else if (z.lodActive && d2 < LOD_EXIT_DIST * LOD_EXIT_DIST) this.setLod(z, false);
+    }
   }
 
   /**
@@ -774,6 +891,7 @@ export class ZombieManager {
         path: z.path ? z.path.length : 0,
         waypoint: z.pathIndex,
         los: z.losCached,
+        lod: z.lodActive,
         dist: player
           ? +Math.hypot(
               z.root.position.x - player.position.x,
