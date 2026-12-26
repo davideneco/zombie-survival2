@@ -16,6 +16,7 @@ export class Hud {
   private readonly healthFill = document.getElementById('health-fill')!;
   private readonly healthText = document.getElementById('health-text')!;
   private readonly damageFlashEl = document.getElementById('damage-flash')!;
+  private readonly coopNoticeEl = document.getElementById('coop-notice')!;
   private readonly overlay = document.getElementById('overlay')!;
   private readonly overlayTitle = document.getElementById('overlay-title')!;
   private readonly overlayText = document.getElementById('overlay-text')!;
@@ -23,6 +24,7 @@ export class Hud {
 
   private hitmarkerTimer: number | undefined;
   private damageTimer: number | undefined;
+  private coopTimer: number | undefined;
   private lastSpread = '';
   private lastCrosshairOpacity = -1;
   private lastHealthWidth = '';
@@ -149,6 +151,19 @@ export class Hud {
 
   showHud(visible: boolean): void {
     this.hud.classList.toggle('hidden', !visible);
+  }
+
+  /**
+   * Message transitoire co-op (phase 8) : connexion/déconnexion du
+   * coéquipier. Affiché ~4 s au-dessus du centre de l'écran.
+   */
+  coopNotice(text: string): void {
+    this.coopNoticeEl.textContent = text;
+    this.coopNoticeEl.classList.add('show');
+    window.clearTimeout(this.coopTimer);
+    this.coopTimer = window.setTimeout(() => {
+      this.coopNoticeEl.classList.remove('show');
+    }, 4000);
   }
 
   showOverlay(title: string, text: string, button: string): void {

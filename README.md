@@ -463,8 +463,49 @@ des spawns/pickups — les tests `nav` et `interiors` restent verts. Mesures
   + persistance après rechargement, fondu progressif). Captures :
   `.cache/shots/daynight-*.png`.
 
+## Co-op local à 2 onglets (phase 8, première version)
+
+- **Principe** : deux onglets de `http://localhost:5173` dans le **même
+  navigateur** communiquent par **BroadcastChannel** (même origine, aucun
+  serveur dédié, aucune dépendance). `?coop=host` crée la session, 
+  `?coop=join` la rejoint ; `coopSession` (défaut `default`) partage le
+  canal, `coopName` personnalise le nom affiché. Sans paramètre `coop`,
+  aucune session n'est créée : **le solo est strictement inchangé**
+  (`getDebugState().coop === null`).
+- **Autorité hôte** : l'hôte simule seul les zombies (IA, vagues, dégâts) et
+  diffuse leurs positions/états/PV **10 fois par seconde**
+  (`ZombieManager.getReplicationState`, ids stables). Le client n'a **aucune
+  IA locale** : il affiche des capsules répliquées et ses tirs sont résolus
+  par l'hôte (`ZombieManager.resolveRemoteShot`, multiplicateurs de zone
+  inclus) — le résultat lui revient par les snapshots.
+- **Synchronisé** : position/rotation/santé des deux joueurs (avatar distant
+  = capsule + repère avant + nom en sprite canvas), tirs et impacts
+  (traceurs cosmétique chez le pair, hook `Weapon.onShot`), zombies
+  (positions, états, PV, vague), dégâts des zombies de l'hôte au client
+  (`playerDamage` puis accusé `damaged` qui remonte la santé à l'hôte),
+  score des kills du client. **Non synchronisé (v1)** : modèles/animations
+  des zombies répliqués (capsules simples), coups de couteau, drones et
+  pickups (locaux), 2 joueurs maximum.
+- **Déconnexion propre** : message `bye` (fermeture d'onglet) ou timeout de
+  3 s sans nouvelle → avatar retiré, répliques purgées, message HUD
+  « Coéquipier déconnecté » (`#coop-notice`).
+- **Debug** : `getDebugState().coop` (rôle, session, pair, zombies
+  répliqués, compteurs de messages), `debugCoopDisconnect()`,
+  `debugSetRenderPaused(bool)` (suspend la boucle de rendu — indispensable
+  pour les tests multi-onglets en rendu logiciel, les timers réseau
+  continuant de tourner).
+- Test dédié : `node tests/coop.cjs` (deux pages Puppeteer dans le même
+  navigateur : appariement, avatars dans les deux sens, réplication
+  hôte→client, tirs client→dégâts autoritaires hôte, zombie qui blesse le
+  client avec accusé à l'hôte, déconnexion, non-régression solo).
+- **Prochaine étape** : serveur dédié **WebSocket** autoritaire pour du
+  co-op inter-machines (le protocole de messages de `CoopSession` est
+  conçu pour être porté tel quel).
+
 ## Pistes d'évolution
 
+- Serveur dédié WebSocket pour le co-op inter-machines (phase 8 ne couvre
+  que le même navigateur via BroadcastChannel).
 - Autres armes via le système data-driven (shotgun, DMR…) —
   profils audio déjà prêts.
 - Animations squelettiques (mains sur l'arme, rechargement tactique /

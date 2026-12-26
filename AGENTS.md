@@ -140,7 +140,27 @@ Dossier : `D:\AI\Jeux FPS realiste`. **Répondre à l'utilisateur en français.*
   `getDebugState().daynight`. Test `node tests/daynight.cjs` (11/11, captures
   jour/nuit comparées par luminance sur les deux maps). Polish existant
   vérifié : damage flash, indicateur/fin de vague, écran de mort + REJOUER.
-- ⬜ Phase 8 : co-op, méta.
+- 🟡 Phase 8 : **co-op 2 joueurs même navigateur (première version)** —
+  `src/core/Coop.ts` (`CoopSession`) : deux onglets de localhost:5173 reliés
+  par **BroadcastChannel** (`?coop=host` / `?coop=join`, session partagée via
+  `coopSession`, nom via `coopName`). L'**hôte simule seul les zombies**
+  (IA, vagues, dégâts — autorité) et diffuse positions/états 10 Hz ; le
+  client affiche des capsules répliquées sans IA locale et lui délègue ses
+  tirs (résolution autoritaire côté hôte, `ZombieManager.resolveRemoteShot`).
+  Avatar distant = capsule + nom (sprite canvas) ; tirs signalés des deux
+  côtés (hook `Weapon.onShot`) ; zombie de l'hôte qui frappe le client →
+  message `playerDamage`, accusé `damaged` qui remonte la santé à l'hôte ;
+  déconnexion propre (bye + timeout 3 s, avatar retiré, message HUD
+  `#coop-notice`). Solo strictement inchangé sans paramètre `coop`
+  (`getDebugState().coop === null`). Debug : `getDebugState().coop`
+  (rôle, pair, répliques, compteurs), `debugCoopDisconnect()`,
+  `debugSetRenderPaused(bool)` (tests multi-onglets en rendu logiciel).
+  Test `node tests/coop.cjs` (16 checks, deux pages Puppeteer).
+  **Limites v1** : 2 joueurs max, zombies répliqués = capsules (pas de
+  modèles/animations skinnés), mêlée non répliquée, drones/pickups locaux,
+  si l'hôte meurt la simulation s'arrête. **Prochaine étape** : serveur
+  dédié WebSocket (authoritative server) pour du co-op inter-machines.
+- ⬜ Phase 9 : méta.
 
 ## Conventions
 

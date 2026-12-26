@@ -8,8 +8,15 @@ node tests/smoke.cjs                      # les deux maps démarrent, sans erreu
 node tests/lod.cjs                        # drones instanciés + LOD zombies (phase 4)
 node tests/arsenal.cjs                    # switch 1/2/molette, reload par arme, mêlée V (phase 5)
 node tests/daynight.cjs                   # cycle jour/nuit, bonus PV nuit, option persistée (phase 7)
+node tests/coop.cjs                       # co-op 2 onglets BroadcastChannel : appariement, avatar, réplication (phase 8)
 node tests/diag.cjs "?map=romaniargues"   # captures + backend + erreurs pour des URLs données
 ```
+
+- `tests/coop.cjs` ouvre **deux onglets dans le même navigateur** (`launchBrowser` +
+  `openPage` du harnais) : `?coop=host&coopSession=…` et `?coop=join&coopSession=…`.
+  En rendu logiciel, il suspend la boucle de rendu des pages inactives
+  (`debugSetRenderPaused`) pour ne pas saturer le CPU — les timers réseau
+  BroadcastChannel continuent de tourner.
 
 - `tests/harness.cjs` : `openGame(query, options)` → `{ start, state, eval, renderInfo, fps, shot, hold, close, errors }`.
   Force `?renderer=webgl` par défaut (`options.renderer === false` pour essayer WebGPU).

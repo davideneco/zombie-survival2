@@ -2,6 +2,8 @@ import * as THREE from 'three/webgpu';
 import { Input } from './Input';
 import { PostFX } from './PostFX';
 import { DayNightCycle, DayNightMode, NIGHT_HP_BONUS } from './DayNight';
+import { CoopSession } from './Coop';
+import type { RemoteShot, ShotInfo } from './Coop';
 import { Level } from '../world/Level';
 import { RomaniarguesLevel, loadRomaniarguesData, RomaniarguesData } from '../world/RomaniarguesLevel';
 import { Player } from '../player/Player';
@@ -49,6 +51,11 @@ export class Game {
   private readonly audio = new AudioEngine();
   private readonly hud = new Hud();
   private readonly dayNight: DayNightCycle;
+  /**
+   * Session co-op (phase 8) — null en solo (aucun paramètre ?coop=) :
+   * dans ce cas le jeu est strictement identique à avant.
+   */
+  private coop: CoopSession | null = null;
 
   private state: GameState = 'menu';
   private score = 0;
@@ -179,8 +186,16 @@ export class Game {
         this.player.takeDamage(amount);
         this.hud.damageFlash();
       },
-      onKill: (points) => this.addScore(points),
+      // Co-op hôte : un kill causé par le tir du client crédite le client.
+      onKill: (points, remote) => {
+        if (remote) this.coop?.sendScore(points);
+        else this.addScore(points);
+      },
       onWaveCleared: (wave) => this.handleWaveCleared(wave),
+      // Co-op hôte : un zombie a frappé le joueur distant → message réseau.
+      onRemotePlayerDamage: (amount) => {
+        if (this.state === 'playing') this.coop?.sendPlayerDamage(amount);
+      },
     });
     // Arsenal (phase 5) : une Weapon par entrée de WEAPONS + mêlée.
     this.arsenal = new Arsenal(
@@ -209,6 +224,66 @@ export class Game {
     this.hud.onDayNightMode((mode) => this.setDayNightMode(mode));
     this.hud.setDayNightMode(this.dayNight.mode);
     this.hud.setClock(this.dayNight.clockLabel());
+
+    // --- Co-op (phase 8) : ?coop=host / ?coop=join (+ coopSession, coopName).
+    // Deux onglets du même navigateur communiquent par BroadcastChannel.
+    // Sans paramètre coop : cette session reste nulle, solo inchangé.
+    const urlParams = new URLSearchParams(window.location.search);
+    const coopParam = urlParams.get('coop');
+    if (coopParam === 'host' || coopParam === 'join') {
+      try {
+        this.coop = new CoopSession({
+          role: coopParam === 'host' ? 'host' : 'client',
+          sessionId: urlParams.get('coopSession') ?? 'default',
+          name:
+            urlParams.get('coopName') ?? (coopParam === 'host' ? 'Hôte' : 'Coéquipier'),
+          scene: this.scene,
+          callbacks: {
+            getLocalState: () => ({
+              x: this.player.position.x,
+              y: this.player.position.y,
+              z: this.player.position.z,
+              yaw: this.player.yaw,
+              pitch: this.player.pitch,
+              health: this.player.health,
+              alive: this.player.alive,
+            }),
+            getZombieSnapshot: () => ({
+              wave: this.wave,
+              remaining: this.zombies.remainingInWave,
+              list: this.zombies.getReplicationState(),
+            }),
+            onRemoteShot: (shot) => this.handleRemoteShot(shot),
+            // Client : le HUD de vague suit les snapshots de l'hôte.
+            onSnapshot: (snap) => {
+              if (this.state === 'playing') this.hud.setWave(snap.wave, snap.remaining);
+            },
+            // Client : dégâts infligés par les zombies de l'hôte.
+            onRemoteDamage: (amount) => {
+              if (this.state !== 'playing') return;
+              this.player.takeDamage(amount);
+              this.hud.damageFlash();
+            },
+            onScore: (points) => this.addScore(points),
+            onPeerJoin: (name) => this.hud.coopNotice(`Coéquipier connecté : ${name}`),
+            onPeerLeave: () => this.hud.coopNotice('Coéquipier déconnecté'),
+          },
+        });
+        // Les capsules répliquées rejoignent le groupe de zombies local :
+        // le raycast cosmétique du client s'arrête dessus (impact, traceur)
+        // SANS dégâts locaux — findHit ne reconnaît pas les répliques,
+        // l'hôte reste autoritaire. Côté hôte ce groupe est vide.
+        this.zombies.group.add(this.coop.replicatedGroup);
+        // Signaler chaque tir de l'arsenal au coéquipier.
+        for (const w of this.arsenal.weapons) {
+          w.onShot = (info) => this.handleLocalShot(info);
+        }
+      } catch (e) {
+        // BroadcastChannel indisponible : repli solo propre.
+        console.warn('[Coop] Session indisponible, repli solo :', e);
+        this.coop = null;
+      }
+    }
 
     this.timer.connect(document);
 
@@ -260,26 +335,38 @@ export class Game {
 
     if (this.state === 'playing') {
       this.player.update(dt);
-      this.zombies.update(dt, this.player);
+      // Co-op client (phase 8) : AUCUNE IA de zombies ni boucle de vagues
+      // locale — les zombies sont simulés par l'hôte et répliqués par le
+      // réseau (CoopSession). Solo et hôte : comportement inchangé.
+      const coopClient = this.coop?.role === 'client';
+      if (!coopClient) {
+        this.zombies.update(dt, this.player, this.coop?.remoteTarget() ?? null);
+      }
       this.arsenal.update(dt, true);
       this.pickups.update(dt, this.elapsed, this.player);
       // Sync santé à chaque frame (écriture DOM cachée dans Hud) : quelle
       // que soit la source de dégâts, la barre reste à jour.
       this.hud.setHealth(this.player.health, this.player.maxHealth);
 
-      // --- Boucle de vagues ---
-      if (this.wavePhase === 'active') {
-        this.hud.setWave(this.wave, this.zombies.remainingInWave);
-      } else {
-        this.intermissionTimer -= dt;
-        this.hud.setWaveIntermission(this.wave + 1, this.intermissionTimer);
-        if (this.intermissionTimer <= 0) this.startNextWave();
+      if (!coopClient) {
+        // --- Boucle de vagues (solo ou hôte co-op) ---
+        if (this.wavePhase === 'active') {
+          this.hud.setWave(this.wave, this.zombies.remainingInWave);
+        } else {
+          this.intermissionTimer -= dt;
+          this.hud.setWaveIntermission(this.wave + 1, this.intermissionTimer);
+          if (this.intermissionTimer <= 0) this.startNextWave();
+        }
       }
 
       if (!this.player.alive) this.onPlayerDeath();
     } else {
       this.arsenal.update(dt, false);
     }
+
+    // Co-op : interpolation visuelle des avatars/répliques (le réseau
+    // tourne sur des timers dédiés, indépendants de la boucle de rendu).
+    this.coop?.update(dt);
 
     this.arsenal.setGameVisible(this.state === 'playing' || this.state === 'paused');
     this.targets.update(dt, this.elapsed);
@@ -341,8 +428,12 @@ export class Game {
     this.pickups.reset();
     this.wave = 1;
     this.wavePhase = 'active';
-    this.zombies.startWave(1);
-    this.hud.setWave(1, this.zombies.remainingInWave);
+    if (this.coop?.role !== 'client') {
+      this.zombies.startWave(1);
+      this.hud.setWave(1, this.zombies.remainingInWave);
+    }
+    // Client co-op : pas de vague locale — le HUD sera piloté par les
+    // snapshots de l'hôte (onSnapshot).
     this.state = 'playing';
     this.hud.hideOverlay();
     this.hud.showHud(true);
@@ -378,6 +469,27 @@ export class Game {
   private addScore(points: number): void {
     this.score += points;
     this.hud.setScore(this.score);
+  }
+
+  /** Tir local (hook Weapon.onShot, phase 8) : signalé au coéquipier. */
+  private handleLocalShot(info: ShotInfo): void {
+    this.coop?.sendShot(info);
+  }
+
+  /**
+   * Tir reçu du coéquipier (phase 8).
+   * - Hôte : dégâts AUTORITAIRES résolus contre les zombies simulés ici
+   *   (le résultat revient au client par les snapshots) + traceur cosmétique.
+   * - Client : tir de l'hôte = cosmétique uniquement (traceur), les dégâts
+   *   ont déjà été appliqués côté hôte.
+   */
+  private handleRemoteShot(shot: RemoteShot): void {
+    if (this.coop?.role === 'host') {
+      const result = this.zombies.resolveRemoteShot(shot.origin, shot.dir, shot.damage);
+      this.effects.tracer(shot.origin, result.endPoint);
+    } else {
+      this.effects.tracer(shot.origin, shot.endPoint);
+    }
   }
 
   private onResize(): void {
@@ -427,7 +539,26 @@ export class Game {
       arsenal: this.arsenal.getDebugState(),
       zombies: this.zombies.getDebugState(this.player),
       pickups: this.pickups.getDebugState(),
+      // Phase 8 : null en solo, état de la session co-op sinon.
+      coop: this.coop ? this.coop.getDebugState() : null,
     };
+  }
+
+  /** Déconnexion co-op volontaire (tests headless) — sans effet en solo. */
+  debugCoopDisconnect(): void {
+    this.coop?.leave();
+  }
+
+  /**
+   * Suspend/reprend la boucle de rendu (tests headless multi-onglets, phase 8) :
+   * en rendu logiciel, deux onglets qui rendent en même temps saturent le CPU
+   * et affament le thread principal (timeouts CDP). Une page suspendue garde
+   * ses timers réseau et ses gestionnaires de messages BroadcastChannel
+   * actifs — seule la boucle de rendu s'arrête. Sans effet en jeu normal.
+   */
+  debugSetRenderPaused(paused: boolean): void {
+    if (paused) this.renderer.setAnimationLoop(null);
+    else this.renderer.setAnimationLoop(() => this.loop());
   }
 
   /** Tue tous les zombies vivants (tests headless : enchaîner les vagues). */

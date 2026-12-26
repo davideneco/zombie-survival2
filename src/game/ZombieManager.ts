@@ -18,6 +18,9 @@ const LOD_EXIT_DIST = 35; // repasse au modèle complet en deçà (m)
 const LOD_KEEP_RATIO = 0.2;
 
 interface Zombie {
+  /** Identifiant stable pour la réplication co-op (phase 8) — contrairement
+   *  à l'index dans le tableau, il ne change pas à la suppression d'un pair. */
+  readonly id: number;
   root: THREE.Group;
   /** Altitude du sol sous le zombie, mise à jour avec le MNT de la map. */
   groundY: number;
@@ -72,9 +75,20 @@ interface Zombie {
 
 export interface ZombieCallbacks {
   onPlayerDamage: (amount: number) => void;
-  onKill: (points: number) => void;
+  /** `remote` = true quand le kill résulte d'un tir du joueur distant
+   *  (co-op hôte, phase 8) : le score est alors crédité au client. */
+  onKill: (points: number, remote: boolean) => void;
   /** Tous les zombies de la vague sont morts. */
   onWaveCleared: (wave: number) => void;
+  /** Co-op hôte (phase 8) : un zombie a frappé le joueur DISTANT — à
+   *  transmettre au client par le réseau. Absent en solo. */
+  onRemotePlayerDamage?: (amount: number) => void;
+}
+
+/** Cible distante du co-op (hôte) : position et état du joueur client. */
+export interface RemoteTarget {
+  position: THREE.Vector3;
+  alive: boolean;
 }
 
 const TMP_DIR = new THREE.Vector3();
@@ -104,6 +118,10 @@ export class ZombieManager {
   private waveActive = false;
   private spawnTimer = 0;
   private params: WaveParams = waveParams(1);
+  /** Compteur d'identifiants stables pour la réplication co-op (phase 8). */
+  private nextZombieId = 1;
+  /** Raycaster réutilisé pour les tirs distants résolus par l'hôte (co-op). */
+  private readonly remoteRaycaster = new THREE.Raycaster();
   /** Bonus de PV appliqué à la création des zombies (nuit : ×1,1 à nuit
    *  noire) — piloté chaque frame par Game depuis le cycle jour/nuit. */
   healthBonus = 1;
@@ -295,6 +313,7 @@ export class ZombieManager {
     }
 
     const zombie: Zombie = {
+      id: this.nextZombieId++,
       root,
       groundY,
       model: modelRef,
@@ -423,7 +442,12 @@ export class ZombieManager {
   /** Gèle les déplacements/attaques (tests headless déterministes). */
   debugFreeze = false;
 
-  update(dt: number, player: Player): void {
+  /**
+   * @param remote cible distante optionnelle (co-op hôte, phase 8) : chaque
+   *   zombie poursuit le joueur — local ou distant — le plus proche. Null en
+   *   solo : comportement strictement inchangé.
+   */
+  update(dt: number, player: Player, remote: RemoteTarget | null = null): void {
     // --- Spawn piloté par la vague courante ---
     if (this.waveActive) {
       const alive = this.zombies.filter((z) => z.state !== 'dead').length;
@@ -500,9 +524,27 @@ export class ZombieManager {
       // Suit le relief pendant la poursuite, l’attaque et le stagger.
       z.groundY = this.level.getGroundHeight(p.x, p.z);
       p.y = z.groundY;
-      TMP_DIR.set(player.position.x - p.x, 0, player.position.z - p.z);
+      // Co-op (hôte) : le zombie vise le joueur vivant le plus proche,
+      // local ou distant. Sans cible distante : le joueur local, comme avant.
+      let targetX = player.position.x;
+      let targetY = player.position.y;
+      let targetZ = player.position.z;
+      let targetAlive = player.alive;
+      let targetIsRemote = false;
+      if (remote && remote.alive) {
+        const dLocal = Math.hypot(targetX - p.x, targetZ - p.z);
+        const dRemote = Math.hypot(remote.position.x - p.x, remote.position.z - p.z);
+        if (dRemote < dLocal) {
+          targetX = remote.position.x;
+          targetY = remote.position.y;
+          targetZ = remote.position.z;
+          targetAlive = remote.alive;
+          targetIsRemote = true;
+        }
+      }
+      TMP_DIR.set(targetX - p.x, 0, targetZ - p.z);
       const dist = TMP_DIR.length();
-      const verticalDist = Math.abs(player.position.y - p.y);
+      const verticalDist = Math.abs(targetY - p.y);
 
       if (z.state === 'stagger') {
         // Recul d'impact (knockback décroissant)
@@ -525,8 +567,10 @@ export class ZombieManager {
         z.attackTimer -= dt;
         if (z.windupTimer <= 0) {
           // Impact : le joueur est-il toujours à portée ?
-          if (dist <= z.config.attackRange * 1.25 && verticalDist <= 1.5 && player.alive) {
-            this.callbacks.onPlayerDamage(z.config.damage);
+          if (dist <= z.config.attackRange * 1.25 && verticalDist <= 1.5 && targetAlive) {
+            // Co-op hôte : la cible distante est blessée via le réseau.
+            if (targetIsRemote) this.callbacks.onRemotePlayerDamage?.(z.config.damage);
+            else this.callbacks.onPlayerDamage(z.config.damage);
           }
           z.windupTimer = Infinity; // un seul impact par attaque
         }
@@ -546,7 +590,7 @@ export class ZombieManager {
 
       // --- chase ---
       z.attackTimer = Math.max(z.attackTimer - dt, 0);
-      if (dist <= z.config.attackRange && verticalDist <= 1.5 && z.attackTimer <= 0 && player.alive) {
+      if (dist <= z.config.attackRange && verticalDist <= 1.5 && z.attackTimer <= 0 && targetAlive) {
         z.state = 'attack';
         z.attackTimer = z.config.attackCooldown;
         z.windupTimer = z.config.attackWindup;
@@ -554,7 +598,7 @@ export class ZombieManager {
         continue;
       }
 
-      const steer = this.steering(z, player, dist, dt);
+      const steer = this.steering(z, targetX, targetZ, dist, dt);
       if (steer) {
         p.x += steer.x * z.speed * dt;
         p.z += steer.z * z.speed * dt;
@@ -626,7 +670,8 @@ export class ZombieManager {
   }
 
   /**
-   * Phase 3 — direction normalisée à suivre pour atteindre le joueur.
+   * Phase 3 — direction normalisée à suivre pour atteindre la cible (tx, tz)
+   * : joueur local, ou joueur distant en co-op hôte (phase 8).
    *
    * - Ligne de vue libre (mise en cache 0,2 s) : poursuite directe, comme avant.
    * - Sinon : chemin A* sur la grille du niveau, recalculé toutes les
@@ -635,10 +680,8 @@ export class ZombieManager {
    * - Aucun chemin trouvé : repli sur la direction directe (comportement
    *   historique) pour ne jamais figer un zombie.
    */
-  private steering(z: Zombie, player: Player, dist: number, dt: number): THREE.Vector3 | null {
+  private steering(z: Zombie, tx: number, tz: number, dist: number, dt: number): THREE.Vector3 | null {
     const p = z.root.position;
-    const tx = player.position.x;
-    const tz = player.position.z;
 
     z.losTimer -= dt;
     if (z.losTimer <= 0) {
@@ -825,9 +868,11 @@ export class ZombieManager {
   /** @returns true si ce coup tue le zombie. */
   /**
    * @param dirX/dirZ direction du tir (XZ) : pilote la chute et le recul.
+   * @param remote true si le coup vient du joueur distant (co-op hôte) :
+   *   le score du kill est alors crédité au client via onKill.
    * @returns true si ce coup tue le zombie.
    */
-  hit(z: Zombie, damage: number, dirX = 0, dirZ = 0): boolean {
+  hit(z: Zombie, damage: number, dirX = 0, dirZ = 0, remote = false): boolean {
     if (z.state === 'dead') return false;
     z.hp -= damage;
     if (z.hp <= 0) {
@@ -849,7 +894,7 @@ export class ZombieManager {
       z.root.traverse((o) => {
         if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).raycast = () => {};
       });
-      this.callbacks.onKill(z.config.score);
+      this.callbacks.onKill(z.config.score, remote);
       return true;
     }
     // Stagger bref + recul d'impact : l'anim Hit interrompt la poursuite
@@ -872,6 +917,65 @@ export class ZombieManager {
     for (const z of this.zombies) {
       if (z.state !== 'dead') this.hit(z, 99999);
     }
+  }
+
+  /**
+   * Co-op hôte (phase 8) : état répliqué des zombies pour le client.
+   * Identifiants stables (id), positions arrondies pour compacter les
+   * messages BroadcastChannel envoyés 10 fois par seconde.
+   */
+  getReplicationState(): {
+    id: number;
+    x: number;
+    y: number;
+    z: number;
+    yaw: number;
+    state: ZombieState;
+    hp: number;
+  }[] {
+    return this.zombies.map((z) => ({
+      id: z.id,
+      x: +z.root.position.x.toFixed(2),
+      y: +z.root.position.y.toFixed(2),
+      z: +z.root.position.z.toFixed(2),
+      yaw: +z.root.rotation.y.toFixed(3),
+      state: z.state,
+      hp: +z.hp.toFixed(1),
+    }));
+  }
+
+  /**
+   * Co-op hôte (phase 8) : résout un tir reçu du client contre les VRAIS
+   * zombies simulés ici — l'hôte reste autoritaire sur les dégâts (zone
+   * touchée et multiplicateur inclus). Le client ne fait que du cosmétique
+   * en local ; le résultat lui revient par les snapshots.
+   *
+   * @returns le point d'impact (pour le traceur cosmétique côté hôte) et
+   *   si le coup a tué.
+   */
+  resolveRemoteShot(
+    origin: THREE.Vector3,
+    dir: THREE.Vector3,
+    damage: number,
+  ): { endPoint: THREE.Vector3; killed: boolean } {
+    this.remoteRaycaster.set(origin, dir);
+    this.remoteRaycaster.far = 120;
+    const hits = this.remoteRaycaster.intersectObjects(
+      [...this.level.shootables, this.group],
+      true,
+    );
+    let endPoint = origin.clone().addScaledVector(dir, 80);
+    let killed = false;
+    if (hits.length > 0) {
+      const hit = hits[0];
+      endPoint = hit.point.clone();
+      const info = this.findHit(hit.object);
+      if (info) {
+        const mult = info.zombie.config.hitZones[info.zone].multiplier;
+        killed = this.hit(info.zombie, damage * mult, dir.x, dir.z, true);
+      }
+    }
+    return { endPoint, killed };
   }
 
   /** État de debug (tests headless). */

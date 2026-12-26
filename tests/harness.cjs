@@ -25,14 +25,32 @@ const FLAGS = [
 
 const EXTRA = process.env.CHROME_FLAGS ? JSON.parse(process.env.CHROME_FLAGS) : null;
 
-async function openGame(query = '', options = {}) {
-  fs.mkdirSync(SHOTS, { recursive: true });
-  const browser = await puppeteer.launch({
+/**
+ * Lance le navigateur (une instance peut servir PLUSIEURS pages/onglets,
+ * ex. test co-op : hôte + client dans le même navigateur pour que
+ * BroadcastChannel fonctionne). options.extraArgs ajoute des flags Chrome.
+ */
+async function launchBrowser(options = {}) {
+  return puppeteer.launch({
     executablePath: CHROME,
     headless: true,
-    args: EXTRA ? ['--no-sandbox', '--disable-dev-shm-usage', ...EXTRA] : FLAGS,
+    args: EXTRA
+      ? ['--no-sandbox', '--disable-dev-shm-usage', ...EXTRA]
+      : [...FLAGS, ...(options.extraArgs ?? [])],
     defaultViewport: options.viewport ?? { width: 1024, height: 576 },
+    // Tests multi-onglets en rendu logiciel : les evaluate CDP peuvent
+    // attendre longtemps sur un thread principal saturé.
+    protocolTimeout: options.protocolTimeout ?? 300000,
   });
+}
+
+/**
+ * Ouvre une page de jeu dans un navigateur DÉJÀ lancé (Différent de
+ * openGame qui lance son propre navigateur). api.close() ferme la page,
+ * pas le navigateur.
+ */
+async function openPage(browser, query = '', options = {}) {
+  fs.mkdirSync(SHOTS, { recursive: true });
   const page = await browser.newPage();
   const logs = [];
   const errors = [];
@@ -119,9 +137,21 @@ async function openGame(query = '', options = {}) {
       await page.keyboard.up(key);
     },
     async close() {
-      await browser.close();
+      await page.close();
     },
   };
+  return api;
+}
+
+/**
+ * Ouvre un jeu dans un navigateur neufs (comportement historique, inchangé
+ * pour les tests existants) : lance le navigateur puis une page.
+ * api.close() ferme TOUT le navigateur.
+ */
+async function openGame(query = '', options = {}) {
+  const browser = await launchBrowser(options);
+  const api = await openPage(browser, query, options);
+  api.close = () => browser.close();
   return api;
 }
 
@@ -138,4 +168,4 @@ function report(name, checks, errors) {
   return failed.length === 0 && errors.length === 0;
 }
 
-module.exports = { openGame, report, SHOTS, BASE };
+module.exports = { openGame, openPage, launchBrowser, report, SHOTS, BASE };

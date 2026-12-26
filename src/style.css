@@ -194,6 +194,30 @@ html, body {
   transition: opacity 0.04s;
 }
 
+/* Message transitoire co-op (phase 8) : connexion/déconnexion du pair. */
+#coop-notice {
+  position: absolute;
+  top: 18%;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 8px 18px;
+  background: rgba(10, 14, 20, 0.85);
+  border: 1px solid #4a90d9;
+  border-radius: 6px;
+  color: #cfe3ff;
+  font: 600 15px/1.4 system-ui, sans-serif;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.25s;
+  z-index: 30;
+}
+
+#coop-notice.show {
+  opacity: 1;
+}
+
 @keyframes blink {
   from { opacity: 0.35; }
   to { opacity: 1; }

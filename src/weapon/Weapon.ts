@@ -12,6 +12,7 @@ import { GameAssets } from '../world/assets';
 import { WeaponConfig } from './WeaponConfig';
 import { WeaponRig } from './WeaponRig';
 import { buildProceduralWeaponModel } from './ProceduralModels';
+import type { ShotInfo } from '../core/Coop';
 
 const BASE_POS = new THREE.Vector3();
 const ZERO = new THREE.Vector3();
@@ -28,6 +29,13 @@ const TMP_OFFSET = new THREE.Vector3();
  */
 export class Weapon {
   readonly group = new THREE.Group();
+
+  /**
+   * Hook co-op (phase 8) : appelé après chaque tir réel avec origine,
+   * direction, point d'impact et dégâts. Null en solo — aucun effet.
+   * Game le branche pour signaler les tirs au coéquipier (BroadcastChannel).
+   */
+  onShot: ((info: ShotInfo) => void) | null = null;
 
   private readonly rig: WeaponRig;
   private ammo: number;
@@ -388,6 +396,9 @@ export class Weapon {
       }
     }
     this.effects.tracer(muzzlePos, endPoint);
+
+    // Co-op (phase 8) : signaler le tir au pair. Sans hook (solo) : no-op.
+    this.onShot?.({ origin, dir, endPoint, damage: c.damage });
   }
 
   /** Ajoute des munitions en reserve (pickup) — plafonné à reserveMax. */
